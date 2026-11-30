@@ -513,13 +513,13 @@ class MainWindow(QMainWindow):
         controller.server_started.connect(_on_started)
         controller.server_error.connect(_on_error)
         settings = config.output_settings.webrtc_settings
-        controller.start(settings.web_port, settings.host_ip)
+        controller.start(settings.web_port, settings.host_ip, settings.hostname)
 
     def _handle_manual_webrtc_start(self):
         """Handles manual server start from the WebRTC widget button."""
         settings = self.audio_tab_widget.webrtc_widget.get_settings()
         self._webrtc_server_controller.set_channels(self._get_active_target_languages())
-        self._webrtc_server_controller.start(settings.web_port, settings.host_ip)
+        self._webrtc_server_controller.start(settings.web_port, settings.host_ip, settings.hostname)
 
     def _ensure_mumble_server_started(self, config: UserConfig):
         """Ensure the embedded mumble server is running and its language channels are

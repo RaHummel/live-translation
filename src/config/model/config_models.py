@@ -33,6 +33,8 @@ class WebRTCSettings:
     web_port: int = WEB_UI_DEFAULT_PORT
     # Optional override for the LAN IP announced to clients (empty = auto-detect).
     host_ip: str = ''
+    # Optional DNS name shown in the web UI URL / QR code instead of the IP (e.g. 'translation.lan').
+    hostname: str = ''
 
 
 @dataclass

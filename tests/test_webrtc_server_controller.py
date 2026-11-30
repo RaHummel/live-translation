@@ -67,6 +67,22 @@ class TestWebRTCServerController(unittest.TestCase):
     def test_web_url_none_when_not_running(self):
         self.assertIsNone(self.controller.web_url())
 
+    def _fake_running_web_server(self, port: int) -> None:
+        web_server = MagicMock()
+        web_server.is_running.return_value = True
+        web_server.port = port
+        self.controller._web_server = web_server
+
+    def test_web_url_uses_hostname_and_omits_port_80(self):
+        self.controller._hostname = 'translation.lan'
+        self._fake_running_web_server(80)
+        self.assertEqual(self.controller.web_url(), 'http://translation.lan/')
+
+    def test_web_url_falls_back_to_ip(self):
+        self.controller._host_ip = '192.168.1.50'
+        self._fake_running_web_server(8080)
+        self.assertEqual(self.controller.web_url(), 'http://192.168.1.50:8080/')
+
     def test_stop_when_not_running_is_noop(self):
         stopped = MagicMock()
         self.controller.server_stopped.connect(stopped)

@@ -1,4 +1,20 @@
+import re
 import socket
+
+_HOSTNAME_RE = re.compile(r'^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$')
+
+
+def normalize_hostname(value: str) -> str:
+    """Strip scheme, path, port and trailing dot from a user-entered host name ('' if invalid)."""
+    host = value.strip().lower()
+    host = re.sub(r'^[a-z]+://', '', host)
+    host = host.split('/', 1)[0].split(':', 1)[0].rstrip('.')
+    return host if _HOSTNAME_RE.match(host) else ''
+
+
+def build_web_url(host: str, port: int) -> str:
+    """Listener URL; the port is omitted for the HTTP default port 80 to keep it short."""
+    return f'http://{host}/' if port == 80 else f'http://{host}:{port}/'
 
 
 def get_local_ip() -> str:

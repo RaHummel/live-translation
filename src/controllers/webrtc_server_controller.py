@@ -9,7 +9,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 from constants import MEDIAMTX_ICE_UDP_PORT, MEDIAMTX_RTSP_PORT, MEDIAMTX_WEBRTC_PORT
 from utils.language_names import display_name
 from utils.mediamtx_paths import find_mediamtx_binary
-from utils.network import get_local_ip, port_open
+from utils.network import build_web_url, get_local_ip, normalize_hostname, port_open
 from web.transcript_hub import TranscriptHub
 from web.web_server import WebUIServer
 
@@ -130,6 +130,7 @@ class WebRTCServerController(QObject):
         self._web_server: WebUIServer | None = None
         self._channels: list[tuple[str, str]] = []
         self._host_ip = ''
+        self._hostname = ''
 
     @property
     def transcript_hub(self) -> TranscriptHub:
@@ -140,10 +141,14 @@ class WebRTCServerController(QObject):
         return self._host_ip or get_local_ip()
 
     def web_url(self) -> str | None:
-        """The URL listeners open in their browser, or None if the web UI isn't running."""
+        """The URL listeners open in their browser, or None if the web UI isn't running.
+
+        Uses the configured DNS host name if set (e.g. a local DNS record on the router),
+        otherwise the LAN IP. The IP is still used for the WebRTC media candidates.
+        """
         if self._web_server is None or not self._web_server.is_running():
             return None
-        return f'http://{self.host_ip}:{self._web_server.port}/'
+        return build_web_url(self._hostname or self.host_ip, self._web_server.port)
 
     def is_installed(self) -> bool:
         return find_mediamtx_binary(self._install_dir) is not None
@@ -162,7 +167,7 @@ class WebRTCServerController(QObject):
         if self._web_server is not None:
             self._web_server.set_channels(self._channels)
 
-    def start(self, web_port: int, host_ip: str = '') -> None:
+    def start(self, web_port: int, host_ip: str = '', hostname: str = '') -> None:
         """Start MediaMTX and the web UI server asynchronously."""
         if self._start_thread is not None:
             LOGGER.debug('WebRTC server start already in progress.')
@@ -173,6 +178,7 @@ class WebRTCServerController(QObject):
             return
 
         self._host_ip = host_ip.strip()
+        self._hostname = normalize_hostname(hostname)
 
         binary = find_mediamtx_binary(self._install_dir)
         if binary is None:

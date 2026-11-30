@@ -171,6 +171,15 @@ class TestConfigManager(unittest.TestCase):
         self.assertEqual(settings.web_port, 8080)
         self.assertEqual(settings.host_ip, '')
 
+    def test_webrtc_hostname_is_normalized(self):
+        raw = {'output_settings': {'webrtc_settings': {'hostname': ' http://Translation.LAN:8080/ '}}}
+        settings = ConfigManager.create_user_config(raw).output_settings.webrtc_settings
+        self.assertEqual(settings.hostname, 'translation.lan')
+
+        raw = {'output_settings': {'webrtc_settings': {'hostname': 'not a host!'}}}
+        settings = ConfigManager.create_user_config(raw).output_settings.webrtc_settings
+        self.assertEqual(settings.hostname, '')
+
     def test_webrtc_settings_are_stored(self):
         raw = {'output_settings': {'output_method': 'webrtc', 'webrtc_settings': {'web_port': 9001}}}
         stored = asdict(ConfigManager.create_user_config(raw))['output_settings']

@@ -17,6 +17,7 @@ from config.model.config_models import (
     UserConfig,
     WebRTCSettings,
 )
+from utils.network import normalize_hostname
 from constants import (
     CHUNK_LEN,
     GOOGLE_ENDPOINTING_SENSITIVITIES,
@@ -196,7 +197,10 @@ class ConfigManager:
         host_ip = raw.get('host_ip', '')
         if not isinstance(host_ip, str):
             host_ip = ''
-        return WebRTCSettings(web_port=web_port, host_ip=host_ip.strip())
+        hostname = raw.get('hostname', '')
+        if not isinstance(hostname, str):
+            hostname = ''
+        return WebRTCSettings(web_port=web_port, host_ip=host_ip.strip(), hostname=normalize_hostname(hostname))
 
     @staticmethod
     def _parse_speaker_channel_mapping(raw: dict) -> dict[str, int]:

@@ -24,7 +24,7 @@ from gui_elements.qr_code_dialog import QrCodeDialog
 from sound_outputs.mediamtx_installer import MediaMTXInstaller
 from sound_outputs.mumble_installer import FirewallRuleWorker
 from utils.mediamtx_paths import find_mediamtx_binary, get_mediamtx_dir
-from utils.network import get_local_ip
+from utils.network import get_local_ip, normalize_hostname
 from utils.qt_worker import run_in_thread
 from utils.windows_firewall import FirewallRule, firewall_rules_exist
 
@@ -56,10 +56,15 @@ class WebRTCWidget(QWidget):
         self._settings = webrtc_settings
         self._web_port.setValue(webrtc_settings.web_port)
         self._host_ip.setText(webrtc_settings.host_ip)
+        self._hostname.setText(webrtc_settings.hostname)
         self._update_firewall_button()
 
     def get_settings(self) -> WebRTCSettings:
-        return WebRTCSettings(web_port=self._web_port.value(), host_ip=self._host_ip.text().strip())
+        return WebRTCSettings(
+            web_port=self._web_port.value(),
+            host_ip=self._host_ip.text().strip(),
+            hostname=normalize_hostname(self._hostname.text()),
+        )
 
     def set_server_running(self, running: bool, url: str | None = None) -> None:
         """Update buttons/URL to reflect the current server state."""
@@ -67,6 +72,7 @@ class WebRTCWidget(QWidget):
         self._stop_server_btn.setEnabled(running)
         self._web_port.setEnabled(not running)
         self._host_ip.setEnabled(not running)
+        self._hostname.setEnabled(not running)
         self._url = url if running else None
         if running:
             self._set_status_label('Running', '#2ecc71')
@@ -161,9 +167,12 @@ class WebRTCWidget(QWidget):
             fieldGrowthPolicy=QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow,
         )
         self._web_port = QSpinBox()
-        self._web_port.setRange(1024, 65535)
+        self._web_port.setRange(80, 65535)
         self._web_port.setValue(self._settings.web_port)
-        self._web_port.setToolTip('TCP port of the web UI that listeners open in their browser.')
+        self._web_port.setToolTip(
+            'TCP port of the web UI that listeners open in their browser.\n'
+            'Use 80 to get a short address without port number (must not be used by another program).'
+        )
         self._web_port.setStatusTip('TCP port of the listener web UI.')
         network_layout.addRow('Web UI Port:', self._web_port)
 
@@ -174,6 +183,16 @@ class WebRTCWidget(QWidget):
         )
         self._host_ip.setStatusTip('Leave empty to auto-detect the LAN IP address.')
         network_layout.addRow('Host IP (optional):', self._host_ip)
+
+        self._hostname = QLineEdit(self._settings.hostname)
+        self._hostname.setPlaceholderText('e.g. translation.lan')
+        self._hostname.setToolTip(
+            'Optional: DNS name shown in the URL and QR code instead of the IP address.\n'
+            'Create a matching local DNS record on your router '
+            'that points to this machine\'s IP address.'
+        )
+        self._hostname.setStatusTip('Leave empty to show the IP address in the URL.')
+        network_layout.addRow('Hostname (optional):', self._hostname)
 
         main_layout.addWidget(network_group)
         main_layout.addStretch()
