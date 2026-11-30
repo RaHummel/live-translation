@@ -11,7 +11,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 
 from utils.mumble_paths import get_windows_mumble_dir
-from utils.windows_firewall import add_firewall_rules_elevated
+from utils.windows_firewall import FirewallRule, add_firewall_rules_elevated
 
 LOGGER = logging.getLogger(__name__)
 
@@ -150,7 +150,7 @@ class MumbleInstaller(QObject):
 
 
 class FirewallRuleWorker(QObject):
-    """Runs in a QThread: adds the Windows Firewall inbound rules for the Mumble port.
+    """Runs in a QThread: adds Windows Firewall inbound rules (default: Mumble TCP+UDP for *port*).
 
     Signals:
         finished (bool, str): True + empty string on success, False + error message on failure.
@@ -158,11 +158,12 @@ class FirewallRuleWorker(QObject):
 
     finished = Signal(bool, str)
 
-    def __init__(self, port: int, parent=None):
+    def __init__(self, port: int, parent=None, rules: list[FirewallRule] | None = None):
         super().__init__(parent)
         self._port = port
+        self._rules = rules
 
     def run(self):
         """Add the firewall rules. Run in a worker thread (blocks until the elevated process exits)."""
-        success, error_msg = add_firewall_rules_elevated(self._port)
+        success, error_msg = add_firewall_rules_elevated(self._port, self._rules)
         self.finished.emit(success, error_msg)

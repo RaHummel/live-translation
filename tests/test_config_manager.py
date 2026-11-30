@@ -154,3 +154,25 @@ class TestConfigManager(unittest.TestCase):
         self.assertEqual(stored['segmentation']['min_segment_words'], 4)
         self.assertNotIn('segmentation', stored['google_settings'])
         self.assertNotIn('segmentation', stored['aws_settings'])
+
+    def test_webrtc_settings_defaults(self):
+        settings = ConfigManager.create_user_config({}).output_settings.webrtc_settings
+        self.assertEqual(settings.web_port, 8080)
+        self.assertEqual(settings.host_ip, '')
+
+    def test_webrtc_settings_parsing_and_validation(self):
+        raw = {'output_settings': {'webrtc_settings': {'web_port': 9000, 'host_ip': ' 192.168.0.5 '}}}
+        settings = ConfigManager.create_user_config(raw).output_settings.webrtc_settings
+        self.assertEqual(settings.web_port, 9000)
+        self.assertEqual(settings.host_ip, '192.168.0.5')
+
+        raw = {'output_settings': {'webrtc_settings': {'web_port': 'x', 'host_ip': 5}}}
+        settings = ConfigManager.create_user_config(raw).output_settings.webrtc_settings
+        self.assertEqual(settings.web_port, 8080)
+        self.assertEqual(settings.host_ip, '')
+
+    def test_webrtc_settings_are_stored(self):
+        raw = {'output_settings': {'output_method': 'webrtc', 'webrtc_settings': {'web_port': 9001}}}
+        stored = asdict(ConfigManager.create_user_config(raw))['output_settings']
+        self.assertEqual(stored['webrtc_settings']['web_port'], 9001)
+        self.assertEqual(stored['output_method'], 'webrtc')

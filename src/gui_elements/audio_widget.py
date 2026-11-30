@@ -8,6 +8,7 @@ from constants import OUTPUT
 from gui_elements.device_combo import select_device_in_combo
 from gui_elements.mumble_widget import MumbleWidget
 from gui_elements.speaker_widget import SpeakerWidget
+from gui_elements.webrtc_widget import WebRTCWidget
 from sound_inputs.microphone import Microphone
 
 LOGGER = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ class AudioWidget(QWidget):
         if output_settings.output_method:
             self.output_method.setCurrentText(output_settings.output_method)
         self.mumble_widget.update_settings(output_settings.mumble_settings)
+        self.webrtc_widget.update_settings(output_settings.webrtc_settings)
         self.speaker_widget.update_settings(output_settings.speaker_settings)
         self._output_settings = output_settings
 
@@ -49,12 +51,15 @@ class AudioWidget(QWidget):
         self.output_stacked = QStackedWidget()
         self.speaker_widget = SpeakerWidget(self._output_settings.speaker_settings)
         self.mumble_widget = MumbleWidget(self._output_settings.mumble_settings)
+        self.webrtc_widget = WebRTCWidget(self._output_settings.webrtc_settings)
         self._output_widget_map = {
             'speaker': self.speaker_widget,
             'mumble': self.mumble_widget,
+            'webrtc': self.webrtc_widget,
         }
         self.output_stacked.addWidget(self.speaker_widget)
         self.output_stacked.addWidget(self.mumble_widget)
+        self.output_stacked.addWidget(self.webrtc_widget)
 
         if self._output_settings.output_method:
             self.output_method.setCurrentText(self._output_settings.output_method)

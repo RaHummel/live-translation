@@ -138,3 +138,16 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
 
         critical.assert_called_once()
         self.assertEqual(window.status_label.text(), 'Status: Config Error')
+
+    def test_target_language_toggle_updates_webrtc_channels(self):
+        window = self._window({})
+        widget = window.translator_tab_widget.aws_tab_widget
+        window.translator_tab_widget.translator_select.setCurrentText('aws')
+        lang, checkbox = next(iter(widget.target_lang_checkboxes.items()))
+
+        with patch.object(window._webrtc_server_controller, 'set_channels') as set_channels:
+            checkbox.setChecked(not checkbox.isChecked())
+
+        set_channels.assert_called()
+        self.assertEqual(set_channels.call_args[0][0], window._get_active_target_languages())
+        self.assertEqual(lang in set_channels.call_args[0][0], checkbox.isChecked())

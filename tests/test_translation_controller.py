@@ -101,3 +101,37 @@ class TestTranslationController(unittest.TestCase):
         mock_translation_inst.stop.assert_called_once()
         mock_thread.join.assert_called_once_with(timeout=10)
         self.controller.status_label_signal.emit.assert_any_call('Status: Stopped')
+
+    @patch('controllers.translation_controller.WebRTCOutput')
+    def test_create_outputs_webrtc_connects_each_language(self, mock_output_cls):
+        self.config.output_settings.output_method = 'webrtc'
+        outputs = self.controller._create_outputs(self.config, {'de-DE': None, 'en-US': None})
+
+        self.assertEqual(set(outputs), {'de-DE', 'en-US'})
+        self.assertEqual(mock_output_cls.return_value.connect.call_count, 2)
+
+    @patch('controllers.translation_controller.WebRTCOutput')
+    def test_create_outputs_webrtc_cleans_up_on_failure(self, mock_output_cls):
+        first, second = MagicMock(), MagicMock()
+        second.connect.side_effect = ConnectionError('down')
+        mock_output_cls.side_effect = [first, second]
+        self.config.output_settings.output_method = 'webrtc'
+
+        with self.assertRaises(ConnectionError):
+            self.controller._create_outputs(self.config, {'de-DE': None, 'en-US': None})
+        first.stop_audio_stream.assert_called_once()
+
+    def test_create_outputs_webrtc_requires_languages(self):
+        self.config.output_settings.output_method = 'webrtc'
+        with self.assertRaises(ValueError):
+            self.controller._create_outputs(self.config, {})
+
+    def test_target_text_is_published_to_hub(self):
+        hub = MagicMock()
+        self.controller._transcript_hub = hub
+        self.controller.update_target_field_signal = MagicMock()
+
+        self.controller._on_target_text('de-DE', 'Hallo')
+
+        self.controller.update_target_field_signal.emit.assert_called_once_with('de-DE', 'Hallo')
+        hub.publish.assert_called_once_with('de-DE', 'Hallo')

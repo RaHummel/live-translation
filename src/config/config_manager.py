@@ -15,6 +15,7 @@ from config.model.config_models import (
     SpeakerSettings,
     TranslatorSettings,
     UserConfig,
+    WebRTCSettings,
 )
 from constants import (
     CHUNK_LEN,
@@ -28,6 +29,7 @@ from constants import (
     MIN_SEGMENT_WORDS_RANGE,
     OUTPUT_SAMPLE_RATE,
     SEGMENT_WORDS_MIN_GAP,
+    WEB_UI_DEFAULT_PORT,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -181,7 +183,20 @@ class ConfigManager:
                 use_custom_server=raw_mumble.get('use_custom_server', False),
                 superuser_password=raw_mumble.get('superuser_password', None),
             ),
+            webrtc_settings=ConfigManager._parse_webrtc_settings(raw.get('webrtc_settings', {})),
         )
+
+    @staticmethod
+    def _parse_webrtc_settings(raw: dict) -> WebRTCSettings:
+        """Parse the WebRTC output settings, falling back to defaults for invalid values."""
+        web_port = raw.get('web_port', WEB_UI_DEFAULT_PORT)
+        if isinstance(web_port, bool) or not isinstance(web_port, int) or not 1 <= web_port <= 65535:
+            LOGGER.warning('Ignoring invalid WebRTC web port %r.', web_port)
+            web_port = WEB_UI_DEFAULT_PORT
+        host_ip = raw.get('host_ip', '')
+        if not isinstance(host_ip, str):
+            host_ip = ''
+        return WebRTCSettings(web_port=web_port, host_ip=host_ip.strip())
 
     @staticmethod
     def _parse_speaker_channel_mapping(raw: dict) -> dict[str, int]:

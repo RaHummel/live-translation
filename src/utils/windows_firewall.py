@@ -3,11 +3,19 @@ import logging
 import subprocess
 import sys
 from ctypes import wintypes
+from typing import NamedTuple
 
 LOGGER = logging.getLogger(__name__)
 
 _RULE_NAME_TCP = 'LiveTranslation Mumble TCP {port}'
 _RULE_NAME_UDP = 'LiveTranslation Mumble UDP {port}'
+
+
+class FirewallRule(NamedTuple):
+    name: str
+    protocol: str  # 'TCP' or 'UDP'
+    port: int
+
 
 # ShellExecuteExW / SHELLEXECUTEINFOW constants
 _SEE_MASK_NOCLOSEPROCESS = 0x00000040
@@ -36,8 +44,16 @@ class _SHELLEXECUTEINFOW(ctypes.Structure):
     ]
 
 
-def firewall_rules_exist(port: int) -> bool:
-    """Return True if both the TCP and UDP inbound rules for *port* already exist.
+def mumble_firewall_rules(port: int) -> list[FirewallRule]:
+    """Default TCP+UDP inbound rules for the Mumble server port."""
+    return [
+        FirewallRule(_RULE_NAME_TCP.format(port=port), 'TCP', port),
+        FirewallRule(_RULE_NAME_UDP.format(port=port), 'UDP', port),
+    ]
+
+
+def firewall_rules_exist(port: int, rules: list[FirewallRule] | None = None) -> bool:
+    """Return True if all inbound rules exist (default: Mumble TCP+UDP rules for *port*).
 
     Runs `netsh advfirewall firewall show rule`, which does not require
     administrator privileges.
@@ -45,7 +61,8 @@ def firewall_rules_exist(port: int) -> bool:
     if sys.platform != 'win32':
         return False
 
-    return _rule_exists(_RULE_NAME_TCP.format(port=port)) and _rule_exists(_RULE_NAME_UDP.format(port=port))
+    rules = rules if rules is not None else mumble_firewall_rules(port)
+    return all(_rule_exists(rule.name) for rule in rules)
 
 
 def _rule_exists(rule_name: str) -> bool:
@@ -63,11 +80,11 @@ def _rule_exists(rule_name: str) -> bool:
         return False
 
 
-def add_firewall_rules_elevated(port: int) -> tuple[bool, str]:
-    """Add inbound TCP+UDP firewall rules for *port*, prompting for admin rights.
+def add_firewall_rules_elevated(port: int, rules: list[FirewallRule] | None = None) -> tuple[bool, str]:
+    """Add inbound firewall rules (default: Mumble TCP+UDP for *port*), prompting for admin rights.
 
     Launches a single elevated `cmd.exe` (triggers the Windows UAC dialog)
-    that runs both `netsh advfirewall firewall add rule` commands, then
+    that runs all `netsh advfirewall firewall add rule` commands, then
     waits for it to finish.
 
     Returns:
@@ -76,11 +93,11 @@ def add_firewall_rules_elevated(port: int) -> tuple[bool, str]:
     if sys.platform != 'win32':
         return False, 'Firewall rules are only supported on Windows.'
 
-    tcp_name = _RULE_NAME_TCP.format(port=port)
-    udp_name = _RULE_NAME_UDP.format(port=port)
-    command = (
-        f'netsh advfirewall firewall add rule name="{tcp_name}" dir=in action=allow protocol=TCP localport={port} '
-        f'&& netsh advfirewall firewall add rule name="{udp_name}" dir=in action=allow protocol=UDP localport={port}'
+    rules = rules if rules is not None else mumble_firewall_rules(port)
+    command = ' && '.join(
+        f'netsh advfirewall firewall add rule name="{rule.name}" dir=in action=allow '
+        f'protocol={rule.protocol} localport={rule.port}'
+        for rule in rules
     )
     parameters = f'/c {command}'
 
@@ -118,5 +135,5 @@ def add_firewall_rules_elevated(port: int) -> tuple[bool, str]:
     if exit_code.value != 0:
         return False, f'netsh exited with error code {exit_code.value}.'
 
-    LOGGER.info('Firewall rules for port %d added successfully.', port)
+    LOGGER.info('Firewall rules %s added successfully.', [rule.name for rule in rules])
     return True, ''

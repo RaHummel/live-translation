@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
+from constants import WEB_UI_DEFAULT_PORT
+
 
 @dataclass
 class InputSettings:
@@ -27,12 +29,20 @@ class MumbleSettings:
 
 
 @dataclass
+class WebRTCSettings:
+    web_port: int = WEB_UI_DEFAULT_PORT
+    # Optional override for the LAN IP announced to clients (empty = auto-detect).
+    host_ip: str = ''
+
+
+@dataclass
 class OutputSettings:
     output_method: Optional[str]
     output_sample_rate: int
     chunk_len: int
     speaker_settings: SpeakerSettings
     mumble_settings: MumbleSettings
+    webrtc_settings: WebRTCSettings = field(default_factory=WebRTCSettings)
 
 
 @dataclass

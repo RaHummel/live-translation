@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from utils import windows_firewall
-from utils.windows_firewall import add_firewall_rules_elevated, firewall_rules_exist
+from utils.windows_firewall import FirewallRule, add_firewall_rules_elevated, firewall_rules_exist
 
 
 def _mock_ctypes() -> MagicMock:
@@ -109,3 +109,37 @@ class TestAddFirewallRulesElevated(unittest.TestCase):
 
             self.assertFalse(success)
             self.assertIn('monitor', error)
+
+
+class TestCustomFirewallRules(unittest.TestCase):
+    @patch('utils.windows_firewall.subprocess.run')
+    @patch('utils.windows_firewall.sys.platform', 'win32')
+    def test_custom_rules_are_queried(self, mock_run):
+        rules = [FirewallRule('Web TCP 8080', 'TCP', 8080), FirewallRule('ICE UDP 8189', 'UDP', 8189)]
+        mock_run.return_value = MagicMock(stdout='Rule Name: Web TCP 8080\nRule Name: ICE UDP 8189')
+        self.assertTrue(firewall_rules_exist(8080, rules))
+        queried = [call.args[0][-1] for call in mock_run.call_args_list]
+        self.assertEqual(queried, ['name=Web TCP 8080', 'name=ICE UDP 8189'])
+
+    @patch('utils.windows_firewall.sys.platform', 'win32')
+    def test_custom_rules_build_netsh_command(self):
+        rules = [FirewallRule('Web TCP 8080', 'TCP', 8080), FirewallRule('ICE UDP 8189', 'UDP', 8189)]
+        with patch.object(windows_firewall, 'ctypes', _mock_ctypes()) as mock_ctypes:
+            captured = {}
+
+            def fake_shell_execute(execute_info_ref):
+                captured['params'] = execute_info_ref._obj.lpParameters
+                execute_info_ref._obj.hProcess = 1
+                return True
+
+            def fake_get_exit_code(_handle, exit_code_ref):
+                exit_code_ref._obj.value = 0
+
+            mock_ctypes.windll.shell32.ShellExecuteExW.side_effect = fake_shell_execute
+            mock_ctypes.windll.kernel32.GetExitCodeProcess.side_effect = fake_get_exit_code
+
+            success, _ = add_firewall_rules_elevated(8080, rules)
+
+        self.assertTrue(success)
+        self.assertIn('name="Web TCP 8080" dir=in action=allow protocol=TCP localport=8080', captured['params'])
+        self.assertIn('name="ICE UDP 8189" dir=in action=allow protocol=UDP localport=8189', captured['params'])

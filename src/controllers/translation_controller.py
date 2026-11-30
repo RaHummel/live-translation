@@ -8,10 +8,12 @@ from config.model.config_models import UserConfig
 from sound_inputs.microphone import Microphone
 from sound_outputs.mumble import MumbleClient
 from sound_outputs.speaker import create_speaker_outputs
+from sound_outputs.webrtc_output import WebRTCOutput
 from translation import SoundOutput, Translation, Translator
 from translators.aws_translator import AWSTranslator
 from translators.google_translator import GoogleTranslator
 from translators.translation_callbacks import TranslationCallbacks
+from web.transcript_hub import TranscriptHub
 
 LOGGER = logging.getLogger(__name__)
 
@@ -34,13 +36,21 @@ class TranslationController(QObject):
         super().__init__()
         self._callbacks = TranslationCallbacks(
             update_source_field=self.update_source_field_signal.emit,
-            update_target_field=self.update_target_field_signal.emit,
+            update_target_field=self._on_target_text,
         )
         self._translation_thread: Optional[threading.Thread] = None
         self._translation: Optional[Translation] = None
+        self._transcript_hub: Optional[TranscriptHub] = None
 
-    def start_service(self, config: UserConfig):
-        """Initializes and starts the translation service in a separate thread."""
+    def start_service(self, config: UserConfig, transcript_hub: Optional[TranscriptHub] = None):
+        """Initializes and starts the translation service in a separate thread.
+
+        Args:
+            config: The current user configuration.
+            transcript_hub: Optional hub that additionally receives the translated text
+                (used by the WebRTC output to show the translation in the web UI).
+        """
+        self._transcript_hub = transcript_hub
         self.status_message_signal.emit('Translation service starting...', 3000)
         self.start_button_enabled.emit(False)
         self.stop_button_enabled.emit(True)
@@ -137,10 +147,35 @@ class TranslationController(QObject):
                 lang_to_output[lang] = client
                 LOGGER.debug('Mumble client initialized and connected for language: %s', lang)
 
+        elif output_method == 'webrtc':
+            if not target_languages:
+                raise ValueError('WebRTC output requires at least one target language.')
+
+            try:
+                for lang in target_languages:
+                    output = WebRTCOutput(config.output_settings, lang)
+                    output.connect()
+                    lang_to_output[lang] = output
+                    LOGGER.debug('WebRTC output initialized and connected for language: %s', lang)
+            except Exception:
+                for output in lang_to_output.values():
+                    output.stop_audio_stream()
+                raise
+
         else:
             raise ValueError(f'Unsupported output method "{output_method}" selected.')
 
         return lang_to_output
+
+    def _on_target_text(self, language: str, text: str) -> None:
+        """Forwards translated text to the GUI and, if set, to the web UI transcript hub."""
+        self.update_target_field_signal.emit(language, text)
+        hub = self._transcript_hub
+        if hub is not None:
+            try:
+                hub.publish(language, text)
+            except Exception as e:
+                LOGGER.error('Failed to publish transcript for %s: %s', language, e)
 
     def _shutdown_and_join(self):
         """Runs in a separate thread to cleanly stop the translation service."""

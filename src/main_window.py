@@ -34,12 +34,14 @@ from config.model.config_models import (
 )
 from controllers.mumble_server_controller import MumbleServerController
 from controllers.translation_controller import TranslationController
+from controllers.webrtc_server_controller import WebRTCServerController
 from gui_elements.about_dialog import AboutDialog
 from gui_elements.advanced_settings_dialog import AdvancedSettings, AdvancedSettingsDialog
 from gui_elements.audio_widget import AudioWidget
 from gui_elements.live_output_widget import LiveOutputWidget
 from gui_elements.translator_widget import TranslatorWidget
 from utils.language_names import display_name
+from utils.mediamtx_paths import get_mediamtx_dir
 from utils.mumble_paths import find_murmur_binary, resolve_murmur_dir
 
 LOGGER = logging.getLogger(__name__)
@@ -70,6 +72,9 @@ class MainWindow(QMainWindow):
         self._controller = TranslationController()
         self._murmur_dir = ConfigManager.get_app_config_dir() / 'murmur'
         self._mumble_server_controller = MumbleServerController(self._murmur_dir, self)
+        self._webrtc_server_controller = WebRTCServerController(
+            get_mediamtx_dir(ConfigManager.get_app_config_dir()), self
+        )
 
         self._connect_signals()
 
@@ -123,6 +128,21 @@ class MainWindow(QMainWindow):
         # Connect mumble widget manual server control buttons
         self.audio_tab_widget.mumble_widget.start_server_requested.connect(self._handle_manual_server_start)
         self.audio_tab_widget.mumble_widget.stop_server_requested.connect(self._mumble_server_controller.stop)
+
+        # Connect WebRTCServerController signals
+        webrtc_widget = self.audio_tab_widget.webrtc_widget
+        self._webrtc_server_controller.status_changed.connect(lambda msg: self._statusBar.showMessage(msg, 3000))
+        self._webrtc_server_controller.status_changed.connect(webrtc_widget.set_server_status)
+        self._webrtc_server_controller.server_started.connect(
+            lambda: webrtc_widget.set_server_running(True, self._webrtc_server_controller.web_url())
+        )
+        self._webrtc_server_controller.server_stopped.connect(lambda: webrtc_widget.set_server_running(False))
+        self._webrtc_server_controller.server_error.connect(
+            lambda msg: QMessageBox.critical(self, 'WebRTC Server Error', msg)
+        )
+        self._webrtc_server_controller.server_error.connect(lambda _msg: webrtc_widget.set_server_running(False))
+        webrtc_widget.start_server_requested.connect(self._handle_manual_webrtc_start)
+        webrtc_widget.stop_server_requested.connect(self._webrtc_server_controller.stop)
 
         LOGGER.debug('All signals connected.')
 
@@ -355,6 +375,7 @@ class MainWindow(QMainWindow):
                     use_custom_server=use_custom_server,
                     superuser_password=self._config_manager.config.output_settings.mumble_settings.superuser_password,
                 ),
+                webrtc_settings=self.audio_tab_widget.webrtc_widget.get_settings(),
             )
 
             aws_widget = self.translator_tab_widget.aws_tab_widget
@@ -423,7 +444,11 @@ class MainWindow(QMainWindow):
 
     def _sync_speaker_target_languages(self) -> None:
         if hasattr(self, 'audio_tab_widget') and hasattr(self, 'translator_tab_widget'):
-            self.audio_tab_widget.speaker_widget.set_target_languages(self._get_active_target_languages())
+            languages = self._get_active_target_languages()
+            self.audio_tab_widget.speaker_widget.set_target_languages(languages)
+            # Keep the WebRTC web UI channel list in sync, also while the server is already running.
+            if hasattr(self, '_webrtc_server_controller'):
+                self._webrtc_server_controller.set_channels(languages)
 
     def _get_active_target_languages(self) -> set[str]:
         """Collect all currently checked target language keys from the active translator widget."""
@@ -449,9 +474,52 @@ class MainWindow(QMainWindow):
                 self._ensure_mumble_server_started(current_config)
                 return  # controller.start_service is called after server_started signal
 
+            if current_config.output_settings.output_method == 'webrtc':
+                self._ensure_webrtc_server_started(current_config)
+                return  # controller.start_service is called once the WebRTC server is ready
+
             self._controller.start_service(current_config)
         except Exception as e:
             QMessageBox.warning(self, 'Validation Error', str(e))
+
+    def _ensure_webrtc_server_started(self, config: UserConfig):
+        """Ensure the local WebRTC server (MediaMTX + web UI) runs, then start translation."""
+        controller = self._webrtc_server_controller
+        if not controller.is_installed():
+            QMessageBox.warning(
+                self,
+                'WebRTC Server Missing',
+                'The WebRTC server is not installed yet. Please install it in the Audio tab first.',
+            )
+            return
+
+        controller.set_channels(self._get_active_target_languages())
+
+        if controller.is_running():
+            self._controller.start_service(config, transcript_hub=controller.transcript_hub)
+            return
+
+        def _disconnect():
+            controller.server_started.disconnect(_on_started)
+            controller.server_error.disconnect(_on_error)
+
+        def _on_started():
+            _disconnect()
+            self._controller.start_service(config, transcript_hub=controller.transcript_hub)
+
+        def _on_error(_msg: str):
+            _disconnect()  # error dialog is already shown by the generic server_error handler
+
+        controller.server_started.connect(_on_started)
+        controller.server_error.connect(_on_error)
+        settings = config.output_settings.webrtc_settings
+        controller.start(settings.web_port, settings.host_ip)
+
+    def _handle_manual_webrtc_start(self):
+        """Handles manual server start from the WebRTC widget button."""
+        settings = self.audio_tab_widget.webrtc_widget.get_settings()
+        self._webrtc_server_controller.set_channels(self._get_active_target_languages())
+        self._webrtc_server_controller.start(settings.web_port, settings.host_ip)
 
     def _ensure_mumble_server_started(self, config: UserConfig):
         """Ensure the embedded mumble server is running and its language channels are
@@ -540,6 +608,7 @@ class MainWindow(QMainWindow):
         self.stop_action.setEnabled(False)
         self._controller.stop_service()
         self._mumble_server_controller.stop()
+        self._webrtc_server_controller.stop()
         event.accept()
 
     def _toggle_theme(self):

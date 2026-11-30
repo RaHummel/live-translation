@@ -1,5 +1,4 @@
 import logging
-import socket
 import sys
 
 from PySide6.QtCore import QEvent, Qt, Signal
@@ -27,6 +26,7 @@ from constants import MUMBLE_DEFAULT_PORT, TRANSLATOR
 from sound_outputs.mumble_installer import FirewallRuleWorker, MumbleInstaller
 from utils.language_names import display_name, sorted_by_display_name
 from utils.mumble_paths import find_murmur_binary, resolve_murmur_dir
+from utils.network import get_local_ip
 from utils.qt_worker import run_in_thread
 from utils.windows_firewall import firewall_rules_exist
 
@@ -369,15 +369,7 @@ class MumbleWidget(QWidget):
     @staticmethod
     def _get_local_ip() -> str:
         """Best-effort determination of the machine's LAN IP address (not 127.0.0.1)."""
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            # Doesn't actually send any traffic, just used to let the OS pick the outbound interface.
-            sock.connect(('8.8.8.8', 80))
-            return sock.getsockname()[0]
-        except OSError:
-            return socket.gethostbyname(socket.gethostname())
-        finally:
-            sock.close()
+        return get_local_ip()
 
     @staticmethod
     def _get_language_keys() -> set:

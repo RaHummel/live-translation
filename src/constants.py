@@ -16,7 +16,7 @@ SEGMENT_WORDS_MIN_GAP = 2  # max_segment_words >= min_segment_words + gap
 MAX_SPEAKING_RATE_RANGE = (1.0, 2.0)
 MAX_BACKLOG_S_RANGE = (1.5, 60.0)
 
-OUTPUT = ['speaker', 'mumble']
+OUTPUT = ['speaker', 'mumble', 'webrtc']
 
 MURMUR_BINARY = 'mumble-server.exe' if sys.platform == 'win32' else 'murmurd'
 MUMBLE_DEFAULT_PORT = 64738
@@ -24,6 +24,17 @@ MUMBLE_DEFAULT_PORT = 64738
 MUMBLE_TRANSLATOR_USERNAME_SUFFIX = 'ai_translator'
 # Access token AI translator clients present when connecting
 MUMBLE_TRANSLATOR_TOKEN = 'live-translation-ai-translator'
+
+# WebRTC output (MediaMTX media server + built-in web UI)
+MEDIAMTX_BINARY = 'mediamtx.exe' if sys.platform == 'win32' else 'mediamtx'
+# RTSP is only used internally (app -> MediaMTX) and bound to localhost.
+MEDIAMTX_RTSP_PORT = 8554
+# WHEP/HTTP endpoint of MediaMTX, bound to localhost and proxied through the web UI server.
+MEDIAMTX_WEBRTC_PORT = 8889
+# UDP port used for WebRTC media (ICE). Must be reachable from the LAN.
+MEDIAMTX_ICE_UDP_PORT = 8189
+# Port of the built-in web UI (listeners open this in their browser). Must be reachable from the LAN.
+WEB_UI_DEFAULT_PORT = 8080
 
 AWS_REGIONS = {
     'us-east-1': 'N. Virginia',
