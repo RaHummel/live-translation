@@ -1,12 +1,10 @@
 import logging
 import subprocess
-import time
 from collections.abc import Iterable
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal
-
 from constants import MEDIAMTX_ICE_UDP_PORT, MEDIAMTX_RTSP_PORT, MEDIAMTX_WEBRTC_PORT
+from controllers.process_server_controller import ProcessServerController, ProcessStartWorker
 from utils.language_names import display_name
 from utils.mediamtx_paths import find_mediamtx_binary
 from utils.network import build_web_url, get_local_ip, normalize_hostname, port_open
@@ -57,75 +55,42 @@ def build_mediamtx_config(log_path: Path, additional_hosts: list[str]) -> str:
     )
 
 
-class _MediaMTXStartWorker(QObject):
+class _MediaMTXStartWorker(ProcessStartWorker):
     """Runs in a QThread: starts MediaMTX and waits until its ports are reachable."""
-
-    started = Signal()
-    error = Signal(str)
 
     def __init__(self, binary_path: Path, config_path: Path):
         super().__init__()
         self._binary_path = binary_path
         self._config_path = config_path
-        self.process: subprocess.Popen | None = None
 
     def run(self):
         try:
-            args = [str(self._binary_path), str(self._config_path)]
-            LOGGER.info('Starting MediaMTX: %s', args)
-            self.process = subprocess.Popen(
-                args,
+            self._launch_and_wait(
+                [str(self._binary_path), str(self._config_path)],
+                lambda: port_open(MEDIAMTX_RTSP_PORT) and port_open(MEDIAMTX_WEBRTC_PORT),
+                name='MediaMTX',
+                timeout_s=_STARTUP_TIMEOUT,
+                exit_hint=f' See {self._config_path.parent / LOG_FILE_NAME} for details.',
                 cwd=str(self._config_path.parent),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
-
-            deadline = time.monotonic() + _STARTUP_TIMEOUT
-            while time.monotonic() < deadline:
-                if self.process.poll() is not None:
-                    raise RuntimeError(
-                        f'MediaMTX exited unexpectedly (returncode={self.process.returncode}). '
-                        f'See {self._config_path.parent / LOG_FILE_NAME} for details.'
-                    )
-                if port_open(MEDIAMTX_RTSP_PORT) and port_open(MEDIAMTX_WEBRTC_PORT):
-                    LOGGER.info('MediaMTX is ready.')
-                    self.started.emit()
-                    return
-                time.sleep(0.2)
-
-            self._kill()
-            raise RuntimeError(f'MediaMTX did not become ready within {_STARTUP_TIMEOUT}s.')
+            self.started.emit()
         except Exception as e:
             LOGGER.error('Failed to start MediaMTX: %s', e, exc_info=True)
             self.error.emit(str(e))
 
-    def _kill(self):
-        if self.process is not None and self.process.poll() is None:
-            self.process.kill()
 
-
-class WebRTCServerController(QObject):
+class WebRTCServerController(ProcessServerController):
     """Manages the lifecycle of the local MediaMTX process and the listener web UI server.
 
-    Signals:
-        server_started (): Emitted when MediaMTX and the web UI are ready.
-        server_stopped (): Emitted when both have been stopped.
-        server_error (str): Emitted when starting fails.
-        status_changed (str): Human-readable status update.
+    Signals: see `ProcessServerController`. ``server_started`` is emitted once MediaMTX
+    and the web UI are both ready.
     """
 
-    server_started = Signal()
-    server_stopped = Signal()
-    server_error = Signal(str)
-    status_changed = Signal(str)
+    server_name = 'WebRTC server'
 
     def __init__(self, install_dir: Path, parent=None):
-        super().__init__(parent)
-        self._install_dir = install_dir
-        self._process: subprocess.Popen | None = None
-        self._start_thread: QThread | None = None
-        self._start_worker: _MediaMTXStartWorker | None = None
+        super().__init__(install_dir, parent)
         self._hub = TranscriptHub()
         self._web_server: WebUIServer | None = None
         self._channels: list[tuple[str, str]] = []
@@ -154,12 +119,7 @@ class WebRTCServerController(QObject):
         return find_mediamtx_binary(self._install_dir) is not None
 
     def is_running(self) -> bool:
-        return (
-            self._process is not None
-            and self._process.poll() is None
-            and self._web_server is not None
-            and self._web_server.is_running()
-        )
+        return super().is_running() and self._web_server is not None and self._web_server.is_running()
 
     def set_channels(self, languages: Iterable[str]) -> None:
         """Set the language channels offered in the web UI."""
@@ -169,7 +129,7 @@ class WebRTCServerController(QObject):
 
     def start(self, web_port: int, host_ip: str = '', hostname: str = '') -> None:
         """Start MediaMTX and the web UI server asynchronously."""
-        if self._start_thread is not None:
+        if self._is_starting():
             LOGGER.debug('WebRTC server start already in progress.')
             return
         if self.is_running():
@@ -204,19 +164,7 @@ class WebRTCServerController(QObject):
         config_path = self.write_config(self._install_dir, [self.host_ip])
 
         self.status_changed.emit('Starting WebRTC server…')
-        self._start_thread = QThread(self)
-        self._start_worker = _MediaMTXStartWorker(binary, config_path)
-        self._start_worker.moveToThread(self._start_thread)
-
-        thread = self._start_thread
-        worker = self._start_worker
-        thread.started.connect(worker.run)
-        worker.started.connect(self._on_worker_started)
-        worker.error.connect(self._on_worker_error)
-        worker.started.connect(thread.quit)
-        worker.error.connect(thread.quit)
-        thread.finished.connect(thread.deleteLater)
-        thread.start()
+        self._start_worker_thread(_MediaMTXStartWorker(binary, config_path))
 
     def stop(self) -> None:
         """Stop MediaMTX and the web UI server."""
@@ -244,25 +192,8 @@ class WebRTCServerController(QObject):
         LOGGER.info('Wrote MediaMTX config to %s', config_path)
         return config_path
 
-    def _on_worker_started(self):
-        if self._start_worker is not None:
-            self._process = self._start_worker.process
-        self._start_thread = None
-        self._start_worker = None
-        self.status_changed.emit('WebRTC server running.')
-        self.server_started.emit()
-
-    def _on_worker_error(self, msg: str):
-        self._start_thread = None
-        self._start_worker = None
+    def _on_start_failed(self):
         self._stop_web_server()
-        self._process = None
-        self._fail(msg)
-
-    def _fail(self, msg: str):
-        LOGGER.error(msg)
-        self.status_changed.emit(f'WebRTC server error: {msg}')
-        self.server_error.emit(msg)
 
     def _stop_web_server(self):
         if self._web_server is not None:
@@ -271,18 +202,3 @@ class WebRTCServerController(QObject):
             except Exception as e:
                 LOGGER.error('Error stopping web UI server: %s', e)
             self._web_server = None
-
-    def _terminate_process(self):
-        process = self._process
-        self._process = None
-        if process is None or process.poll() is not None:
-            return
-        try:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                LOGGER.warning('MediaMTX did not terminate within 5s, killing.')
-                process.kill()
-        except Exception as e:
-            LOGGER.error('Error stopping MediaMTX: %s', e)

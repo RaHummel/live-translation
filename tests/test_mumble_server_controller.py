@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from controllers.mumble_server_controller import _EBADARCH, MumbleServerController, _ServerStartWorker
+from utils.network import port_open
 
 
 class TestMumbleServerController(unittest.TestCase):
@@ -158,7 +159,7 @@ class TestServerStartWorker(unittest.TestCase):
         self.assertIsNone(version)
 
     def test_port_open_false_when_connection_fails(self):
-        self.assertFalse(_ServerStartWorker._port_open(1))  # port 1 unlikely open/reserved
+        self.assertFalse(port_open(1))  # port 1 unlikely open/reserved
 
     @patch('controllers.mumble_server_controller.subprocess.Popen')
     @patch.object(_ServerStartWorker, '_detect_murmur_version', return_value=None)

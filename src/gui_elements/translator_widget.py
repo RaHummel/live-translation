@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 from config.model.config_models import TranslatorSettings
 from constants import TRANSLATOR
 from gui_elements.aws_widget import AWSWidget
+from gui_elements.base_translator_widget import BaseTranslatorProviderWidget
 from gui_elements.google_widget import GoogleWidget
 
 LOGGER = logging.getLogger(__name__)
@@ -121,6 +122,10 @@ class TranslatorWidget(QWidget):
 
     def get_translator_settings(self) -> TranslatorSettings:
         return self._translator_settings
+
+    def active_provider_widget(self) -> BaseTranslatorProviderWidget:
+        """Returns the settings widget of the currently selected translation provider."""
+        return self._provider_widget_map.get(self.translator_select.currentText(), self.google_tab_widget)
 
     def _update_translation_fields(self, text: str) -> None:
         """

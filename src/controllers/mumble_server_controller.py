@@ -1,18 +1,18 @@
 import errno
 import logging
 import re
-import socket
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import Signal
 
 from constants import MUMBLE_DEFAULT_PORT
 from controllers.mumble_channel_manager import MumbleChannelManager
+from controllers.process_server_controller import ProcessServerController, ProcessStartWorker
 from utils.mumble_paths import find_murmur_binary, resolve_murmur_dir
+from utils.network import port_open
 
 LOGGER = logging.getLogger(__name__)
 
@@ -27,11 +27,8 @@ _VERSION_RE = re.compile(r'(\d+)\.(\d+)\.(\d+)')
 _EBADARCH = getattr(errno, 'EBADARCH', 86)
 
 
-class _ServerStartWorker(QObject):
+class _ServerStartWorker(ProcessStartWorker):
     """Runs in a QThread: starts Mumble Server and waits until the port is reachable."""
-
-    started = Signal()
-    error = Signal(str)
 
     def __init__(self, binary_path: Path, ini_path: Path, password: str, first_init: bool):
         super().__init__()
@@ -39,7 +36,6 @@ class _ServerStartWorker(QObject):
         self._ini_path = ini_path
         self._password = password
         self._first_init = first_init
-        self.process: subprocess.Popen | None = None
 
     def run(self):
         try:
@@ -68,30 +64,19 @@ class _ServerStartWorker(QObject):
                     raise RuntimeError(f'{supw_flag} exited with unexpected returncode={result.returncode}.')
                 LOGGER.info('Superuser password set successfully.')
 
-            # Step 2: start the actual server process
+            # Step 2: start the actual server process and wait until its port is reachable
             args = [binary, ini_flag, ini_path]
             if sys.platform == 'darwin':
                 args.append(fg_flag)  # foreground mode required on macOS, otherwise daemonizes
 
-            LOGGER.info('Starting Mumble Server: %s', args)
-            self.process = subprocess.Popen(
+            self._launch_and_wait(
                 args,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                lambda: port_open(MUMBLE_DEFAULT_PORT),
+                name='Mumble Server',
+                timeout_s=_STARTUP_TIMEOUT,
+                poll_interval_s=0.3,
             )
-
-            # Poll until port reachable or timeout
-            deadline = time.monotonic() + _STARTUP_TIMEOUT
-            while time.monotonic() < deadline:
-                if self.process.poll() is not None:
-                    raise RuntimeError(f'Mumble Server exited unexpectedly (returncode={self.process.returncode}).')
-                if self._port_open(MUMBLE_DEFAULT_PORT):
-                    LOGGER.info('Mumble Server is ready on port %d.', MUMBLE_DEFAULT_PORT)
-                    self.started.emit()
-                    return
-                time.sleep(0.3)
-
-            raise RuntimeError(f'Mumble Server did not become ready within {_STARTUP_TIMEOUT}s.')
+            self.started.emit()
 
         except OSError as e:
             if e.errno == _EBADARCH:
@@ -141,38 +126,22 @@ class _ServerStartWorker(QObject):
     def _use_new_opts(version: tuple[int, int, int] | None) -> bool:
         return version is not None and version[:2] >= _NEW_OPTS_MIN_VERSION
 
-    @staticmethod
-    def _port_open(port: int) -> bool:
-        try:
-            with socket.create_connection(('127.0.0.1', port), timeout=0.5):
-                return True
-        except OSError:
-            return False
 
-
-class MumbleServerController(QObject):
+class MumbleServerController(ProcessServerController):
     """Manages the lifecycle of a local Mumble Server process.
 
-    Signals:
-        server_started (): Emitted when Mumble Server is ready to accept connections.
-        server_stopped (): Emitted when Mumble Server has been stopped.
-        server_error (str): Emitted when starting Mumble Server fails.
-        status_changed (str): Human-readable status update.
+    Additional signals (see `ProcessServerController` for the common ones):
+        channels_synced (): Emitted when the language channels have been created/removed.
+        channels_sync_error (str): Emitted when syncing the channels failed.
     """
 
-    server_started = Signal()
-    server_stopped = Signal()
-    server_error = Signal(str)
-    status_changed = Signal(str)
     channels_synced = Signal()
     channels_sync_error = Signal(str)
 
+    server_name = 'Mumble server'
+
     def __init__(self, install_dir: Path, parent=None):
-        super().__init__(parent)
-        self._install_dir = install_dir
-        self._process: subprocess.Popen | None = None
-        self._start_thread: QThread | None = None
-        self._start_worker: _ServerStartWorker | None = None
+        super().__init__(install_dir, parent)
         self._channel_manager: MumbleChannelManager | None = None
         self._superuser_password: str | None = None
 
@@ -188,6 +157,9 @@ class MumbleServerController(QObject):
             LOGGER.debug('Mumble Server already running, skipping start.')
             self.server_started.emit()
             return
+        if self._is_starting():
+            LOGGER.debug('Mumble Server start already in progress.')
+            return
 
         binary_dir = resolve_murmur_dir(self._install_dir)
         binary = find_murmur_binary(binary_dir)
@@ -200,22 +172,7 @@ class MumbleServerController(QObject):
         ini_path = self._ensure_ini(self._install_dir)
 
         self.status_changed.emit('Starting Mumble server…')
-
-        self._start_thread = QThread(self)
-        self._start_worker = _ServerStartWorker(binary, ini_path, password, first_init)
-        self._start_worker.moveToThread(self._start_thread)
-
-        thread = self._start_thread
-        worker = self._start_worker
-
-        thread.started.connect(worker.run)
-        worker.started.connect(self._on_worker_started)
-        worker.error.connect(self._on_worker_error)
-        worker.started.connect(thread.quit)
-        worker.error.connect(thread.quit)
-        thread.finished.connect(thread.deleteLater)
-
-        thread.start()
+        self._start_worker_thread(_ServerStartWorker(binary, ini_path, password, first_init))
 
     def stop(self):
         """Stop the running Mumble Server process."""
@@ -223,30 +180,16 @@ class MumbleServerController(QObject):
             self._channel_manager.disconnect()
             self._channel_manager = None
 
-        if self._process is None or self._process.poll() is not None:
+        if not self.is_running():
             LOGGER.debug('Mumble Server not running, nothing to stop.')
             return
 
         LOGGER.info('Stopping Mumble Server…')
         self.status_changed.emit('Stopping Mumble server…')
-        try:
-            self._process.terminate()
-            try:
-                self._process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                LOGGER.warning('Mumble Server did not terminate within 5s, killing.')
-                self._process.kill()
-        except Exception as e:
-            LOGGER.error('Error stopping Mumble Server: %s', e)
-        finally:
-            self._process = None
-            self.status_changed.emit('Mumble server stopped.')
-            LOGGER.info('Mumble Server stopped.')
-            self.server_stopped.emit()
-
-    def is_running(self) -> bool:
-        """Returns True if the Mumble Server process is alive."""
-        return self._process is not None and self._process.poll() is None
+        self._terminate_process()
+        self.status_changed.emit('Mumble server stopped.')
+        LOGGER.info('Mumble Server stopped.')
+        self.server_stopped.emit()
 
     def sync_channels(self, target_languages: set[str]) -> None:
         """Create/remove language channels on the embedded server to match *target_languages*.
@@ -268,12 +211,7 @@ class MumbleServerController(QObject):
             on_error=self.channels_sync_error.emit,
         )
 
-    def _on_worker_started(self):
-        # Grab the Popen handle from the worker before thread cleans up
-        if self._start_worker is not None:
-            self._process = self._start_worker.process
-        self.status_changed.emit('Mumble server running.')
-        self.server_started.emit()
+    def _on_server_ready(self):
         self._clear_root_channels()
 
     def _clear_root_channels(self) -> None:
@@ -338,11 +276,6 @@ class MumbleServerController(QObject):
 
         threading.Thread(target=_run, daemon=True, name=task_name).start()
 
-    def _on_worker_error(self, msg: str):
-        self._process = None
-        self.status_changed.emit(f'Mumble server error: {msg}')
-        self.server_error.emit(msg)
-
     @staticmethod
     def _ensure_ini(install_dir: Path) -> Path:
         """Create murmur.ini with explicit database path if it doesn't exist."""
@@ -350,7 +283,6 @@ class MumbleServerController(QObject):
         db_path = install_dir / 'murmur.sqlite'
         log_path = install_dir / 'murmur.log'
 
-        LOGGER.info('Creating murmur.ini at %s', ini_path)
         if not ini_path.exists():
             welcometext = (
                 '<br />Welcome to <b>Live Translation</b>!<br />'

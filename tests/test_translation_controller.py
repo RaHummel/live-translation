@@ -11,6 +11,7 @@ from config.model.config_models import (
     UserConfig,
 )
 from controllers.translation_controller import TranslationController
+from translators.factory import create_outputs
 
 from .stubs import SoundInputStub, SoundOutputStub, TranslatorStub
 
@@ -37,8 +38,8 @@ class TestTranslationController(unittest.TestCase):
             ),
         )
 
-    @patch('controllers.translation_controller.AWSTranslator')
-    @patch('controllers.translation_controller.create_speaker_outputs')
+    @patch('translators.factory.AWSTranslator')
+    @patch('translators.factory.create_speaker_outputs')
     @patch('controllers.translation_controller.Microphone')
     @patch('controllers.translation_controller.Translation')
     @patch('controllers.translation_controller.threading.Thread')
@@ -102,15 +103,15 @@ class TestTranslationController(unittest.TestCase):
         mock_thread.join.assert_called_once_with(timeout=10)
         self.controller.status_label_signal.emit.assert_any_call('Status: Stopped')
 
-    @patch('controllers.translation_controller.WebRTCOutput')
+    @patch('translators.factory.WebRTCOutput')
     def test_create_outputs_webrtc_connects_each_language(self, mock_output_cls):
         self.config.output_settings.output_method = 'webrtc'
-        outputs = self.controller._create_outputs(self.config, {'de-DE': None, 'en-US': None})
+        outputs = create_outputs(self.config, {'de-DE': None, 'en-US': None})
 
         self.assertEqual(set(outputs), {'de-DE', 'en-US'})
         self.assertEqual(mock_output_cls.return_value.connect.call_count, 2)
 
-    @patch('controllers.translation_controller.WebRTCOutput')
+    @patch('translators.factory.WebRTCOutput')
     def test_create_outputs_webrtc_cleans_up_on_failure(self, mock_output_cls):
         first, second = MagicMock(), MagicMock()
         second.connect.side_effect = ConnectionError('down')
@@ -118,13 +119,18 @@ class TestTranslationController(unittest.TestCase):
         self.config.output_settings.output_method = 'webrtc'
 
         with self.assertRaises(ConnectionError):
-            self.controller._create_outputs(self.config, {'de-DE': None, 'en-US': None})
+            create_outputs(self.config, {'de-DE': None, 'en-US': None})
         first.stop_audio_stream.assert_called_once()
 
     def test_create_outputs_webrtc_requires_languages(self):
         self.config.output_settings.output_method = 'webrtc'
         with self.assertRaises(ValueError):
-            self.controller._create_outputs(self.config, {})
+            create_outputs(self.config, {})
+
+    def test_create_outputs_unsupported_method(self):
+        self.config.output_settings.output_method = 'carrier-pigeon'
+        with self.assertRaises(ValueError):
+            create_outputs(self.config, {'de-DE': None})
 
     def test_target_text_is_published_to_hub(self):
         hub = MagicMock()

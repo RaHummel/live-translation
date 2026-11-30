@@ -17,7 +17,6 @@ from config.model.config_models import (
     UserConfig,
     WebRTCSettings,
 )
-from utils.network import normalize_hostname
 from constants import (
     CHUNK_LEN,
     GOOGLE_ENDPOINTING_SENSITIVITIES,
@@ -28,10 +27,13 @@ from constants import (
     MAX_SEGMENT_WORDS_RANGE,
     MAX_SPEAKING_RATE_RANGE,
     MIN_SEGMENT_WORDS_RANGE,
+    MUMBLE_DEFAULT_PORT,
     OUTPUT_SAMPLE_RATE,
     SEGMENT_WORDS_MIN_GAP,
+    THEMES,
     WEB_UI_DEFAULT_PORT,
 )
+from utils.network import normalize_hostname
 
 LOGGER = logging.getLogger(__name__)
 
@@ -106,6 +108,13 @@ class ConfigManager:
         return config_dir
 
     @staticmethod
+    def get_log_dir() -> Path:
+        """Returns the directory for application log files (created if missing)."""
+        log_dir = ConfigManager.get_app_config_dir() / 'logs'
+        log_dir.mkdir(parents=True, exist_ok=True)
+        return log_dir
+
+    @staticmethod
     def _get_config_path() -> Path:
         """
         Get the full path to the config.json file.
@@ -132,7 +141,12 @@ class ConfigManager:
             input_settings=ConfigManager._parse_input_settings(raw_config.get('input_settings', {})),
             output_settings=ConfigManager._parse_output_settings(raw_config.get('output_settings', {})),
             translator_settings=ConfigManager._parse_translator_settings(raw_config.get('translator_settings', {})),
+            theme=ConfigManager._parse_theme(raw_config.get('theme')),
         )
+
+    @staticmethod
+    def _parse_theme(raw) -> str:
+        return raw if raw in THEMES else 'light'
 
     @staticmethod
     def _parse_input_settings(raw: dict) -> InputSettings:
@@ -179,7 +193,7 @@ class ConfigManager:
             ),
             mumble_settings=MumbleSettings(
                 ip_address=raw_mumble.get('ip_address', 'localhost'),
-                port=raw_mumble.get('port', 64738),
+                port=raw_mumble.get('port', MUMBLE_DEFAULT_PORT),
                 language_channel_mapping=raw_mumble.get('language_channel_mapping', {}),
                 use_custom_server=raw_mumble.get('use_custom_server', False),
                 superuser_password=raw_mumble.get('superuser_password', None),

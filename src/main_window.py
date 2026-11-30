@@ -1,10 +1,10 @@
 import logging
-import os
 import secrets
 from dataclasses import replace
+from pathlib import Path
 
-from PySide6.QtCore import QFile, QSize, Qt, QTextStream, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices, QIcon
+from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -38,7 +38,9 @@ from controllers.webrtc_server_controller import WebRTCServerController
 from gui_elements.about_dialog import AboutDialog
 from gui_elements.advanced_settings_dialog import AdvancedSettings, AdvancedSettingsDialog
 from gui_elements.audio_widget import AudioWidget
+from gui_elements.base_translator_widget import BaseTranslatorProviderWidget
 from gui_elements.live_output_widget import LiveOutputWidget
+from gui_elements.theme import load_stylesheet, status_label_style, themed_icon
 from gui_elements.translator_widget import TranslatorWidget
 from utils.language_names import display_name
 from utils.mediamtx_paths import get_mediamtx_dir
@@ -85,7 +87,7 @@ class MainWindow(QMainWindow):
         self._sync_speaker_target_languages()
 
         # Apply initial theme
-        self._current_theme = getattr(self._config_manager.config, 'theme', 'light')
+        self._current_theme = self._config_manager.config.theme
         self._apply_theme(self._current_theme)
 
     def _connect_signals(self):
@@ -223,7 +225,7 @@ class MainWindow(QMainWindow):
         tool_bar.addAction(self.stop_action)
         tool_bar.addSeparator()
         self.status_label = QLabel('Status: Ready')
-        self.status_label.setStyleSheet('font-weight: bold; padding: 0 10px;')
+        self.status_label.setStyleSheet(status_label_style(''))
         tool_bar.addWidget(self.status_label)
 
     def _create_central_widget(self):
@@ -274,27 +276,16 @@ class MainWindow(QMainWindow):
             self._statusBar.showMessage('Advanced settings applied. Save the configuration to keep them.', 5000)
             LOGGER.debug(f'Advanced settings updated: {self._advanced_settings}')
 
-    def _get_log_directory(self) -> str:
-        log_dir = ConfigManager.get_app_config_dir() / 'logs'
-        log_dir.mkdir(parents=True, exist_ok=True)
-        return str(log_dir)
-
     def _open_log_folder(self) -> None:
-        log_dir = self._get_log_directory()
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(log_dir)):
-            LOGGER.error(f'Could not open log directory: {log_dir}')
-            QMessageBox.warning(self, 'Open Log Folder', f'Could not open log folder:\n{log_dir}')
-
-    def _get_config_directory(self) -> str:
-        config_dir = ConfigManager.get_app_config_dir()
-        config_dir.mkdir(parents=True, exist_ok=True)
-        return str(config_dir)
+        self._open_folder(ConfigManager.get_log_dir(), 'Open Log Folder')
 
     def _open_config_folder(self) -> None:
-        config_dir = self._get_config_directory()
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(config_dir)):
-            LOGGER.error(f'Could not open config directory: {config_dir}')
-            QMessageBox.warning(self, 'Open Config Folder', f'Could not open config folder:\n{config_dir}')
+        self._open_folder(ConfigManager.get_app_config_dir(), 'Open Config Folder')
+
+    def _open_folder(self, folder: Path, title: str) -> None:
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            LOGGER.error(f'Could not open folder: {folder}')
+            QMessageBox.warning(self, title, f'Could not open folder:\n{folder}')
 
     def _load_config(self):
         file_path, _ = QFileDialog.getOpenFileName(self, 'Select configuration file', '', 'JSON Files (*.json)')
@@ -378,46 +369,22 @@ class MainWindow(QMainWindow):
                 webrtc_settings=self.audio_tab_widget.webrtc_widget.get_settings(),
             )
 
-            aws_widget = self.translator_tab_widget.aws_tab_widget
-            target_settings_dicts = aws_widget.get_target_language_settings()
-            aws_target_languages = {}
-            for lang, settings_dict in target_settings_dicts.items():
-                aws_target_languages[lang] = LanguageSettings(
-                    voice_id=settings_dict['voice_id'],
-                    engine=settings_dict['engine'],
-                    show_transcript=(
-                        self.live_output_dashboard.target_transcript_checkboxes[lang].isChecked()
-                        if lang in self.live_output_dashboard.target_transcript_checkboxes
-                        else False
-                    ),
-                )
-
-            google_widget = self.translator_tab_widget.google_tab_widget
-            google_target_settings_dicts = google_widget.get_target_language_settings()
-            google_target_languages = {}
-            for lang, settings_dict in google_target_settings_dicts.items():
-                google_target_languages[lang] = LanguageSettings(
-                    voice_id=settings_dict['voice_id'],
-                    engine=settings_dict['engine'],
-                    show_transcript=(
-                        self.live_output_dashboard.target_transcript_checkboxes[lang].isChecked()
-                        if lang in self.live_output_dashboard.target_transcript_checkboxes
-                        else False
-                    ),
-                )
+            aws_target_languages = self._collect_language_settings(self.translator_tab_widget.aws_tab_widget)
+            google_target_languages = self._collect_language_settings(self.translator_tab_widget.google_tab_widget)
+            show_source_transcript = self.live_output_dashboard.show_source_transcript_checkbox.isChecked()
 
             translator_settings = TranslatorSettings(
                 translator=self.translator_tab_widget.translator_select.currentText(),
                 aws_settings=AWSSettings(
                     region=self.translator_tab_widget.aws_tab_widget.aws_region_select.currentData(),
                     source_language=self.translator_tab_widget.aws_tab_widget.aws_source_lang.currentData(),
-                    show_source_transcript=self.live_output_dashboard.show_source_transcript_checkbox.isChecked(),
+                    show_source_transcript=show_source_transcript,
                     target_languages=aws_target_languages,
                 ),
                 google_settings=GoogleSettings(
                     credentials_path=self.translator_tab_widget.google_tab_widget.get_credentials_path(),
                     source_language=self.translator_tab_widget.google_tab_widget.google_source_lang.currentData(),
-                    show_source_transcript=self.live_output_dashboard.show_source_transcript_checkbox.isChecked(),
+                    show_source_transcript=show_source_transcript,
                     target_languages=google_target_languages,
                     endpointing_sensitivity=self._endpointing_sensitivity,
                     region=self.translator_tab_widget.google_tab_widget.get_region(),
@@ -433,6 +400,18 @@ class MainWindow(QMainWindow):
         except Exception as e:
             LOGGER.error('Error while collecting config data from GUI widgets.', exc_info=True)
             raise ValueError('Invalid configuration data in GUI. Please check all fields.') from e
+
+    def _collect_language_settings(self, provider_widget: BaseTranslatorProviderWidget) -> dict[str, LanguageSettings]:
+        """Combines the voice/engine selection of *provider_widget* with the transcript checkboxes."""
+        transcript_checkboxes = self.live_output_dashboard.target_transcript_checkboxes
+        return {
+            lang: LanguageSettings(
+                voice_id=settings['voice_id'],
+                engine=settings['engine'],
+                show_transcript=lang in transcript_checkboxes and transcript_checkboxes[lang].isChecked(),
+            )
+            for lang, settings in provider_widget.get_target_language_settings().items()
+        }
 
     def _handle_provider_changed(self, _provider: str) -> None:
         # Re-apply provider-specific transcript visibility from TranslatorSettings when switching tabs.
@@ -452,11 +431,7 @@ class MainWindow(QMainWindow):
 
     def _get_active_target_languages(self) -> set[str]:
         """Collect all currently checked target language keys from the active translator widget."""
-        provider = self.translator_tab_widget.translator_select.currentText()
-        if provider == 'aws':
-            widget = self.translator_tab_widget.aws_tab_widget
-        else:
-            widget = self.translator_tab_widget.google_tab_widget
+        widget = self.translator_tab_widget.active_provider_widget()
         return {lang for lang, checkbox in widget.target_lang_checkboxes.items() if checkbox.isChecked()}
 
     def _handle_start_button(self):
@@ -528,16 +503,8 @@ class MainWindow(QMainWindow):
         """
         mumble_settings = config.output_settings.mumble_settings
         first_init = mumble_settings.superuser_password is None
-
-        if first_init:
-            password = secrets.token_urlsafe(16)
-            mumble_settings.superuser_password = password
-            self._config_manager.config.output_settings.mumble_settings.superuser_password = password
-            self._config_manager.store_config(self._config_manager.config)
-            LOGGER.info('Generated new superuser password and saved config.')
-        else:
-            password = mumble_settings.superuser_password
-            assert password is not None  # superuser_password is set when first_init=False
+        password = self._get_or_create_superuser_password()
+        mumble_settings.superuser_password = password
 
         def _sync_channels_then_start():
             langs = self._get_active_target_languages()
@@ -584,19 +551,18 @@ class MainWindow(QMainWindow):
 
     def _handle_manual_server_start(self):
         """Handles manual server start from the mumble widget button."""
-        mumble_settings = self._config_manager.config.output_settings.mumble_settings
-        first_init = mumble_settings.superuser_password is None
+        first_init = self._config_manager.config.output_settings.mumble_settings.superuser_password is None
+        password = self._get_or_create_superuser_password()
+        self._mumble_server_controller.start(password, first_init=first_init)
 
-        if first_init:
-            password = secrets.token_urlsafe(16)
-            mumble_settings.superuser_password = password
+    def _get_or_create_superuser_password(self) -> str:
+        """Returns the stored Mumble superuser password, generating (and persisting) one on first use."""
+        mumble_settings = self._config_manager.config.output_settings.mumble_settings
+        if mumble_settings.superuser_password is None:
+            mumble_settings.superuser_password = secrets.token_urlsafe(16)
             self._config_manager.store_config(self._config_manager.config)
             LOGGER.info('Generated new superuser password and saved config.')
-        else:
-            password = mumble_settings.superuser_password
-            assert password is not None  # superuser_password is set when first_init=False
-
-        self._mumble_server_controller.start(password, first_init=first_init)
+        return mumble_settings.superuser_password
 
     def _handle_stop_button(self):
         """Delegates service stop to the controller."""
@@ -618,63 +584,34 @@ class MainWindow(QMainWindow):
 
     def _apply_theme(self, theme_name: str):
         """Loads and applies the specified theme stylesheet."""
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        style_file = os.path.join(base_dir, 'styles', f'{theme_name}_theme.qss')
-        file = QFile(style_file)
-        if file.open(QFile.OpenModeFlag.ReadOnly | QFile.OpenModeFlag.Text):
-            stream = QTextStream(file)
-            style_content = stream.readAll()
-
-            # Replace placeholder with absolute path to styles directory (for icons)
-            # Use forward slashes for QSS compatibility
-            style_dir_abs = os.path.dirname(os.path.abspath(style_file)).replace('\\', '/')
-            style_content = style_content.replace('%STYLE_DIR%', style_dir_abs)
-
-            app = QApplication.instance()
-            if isinstance(app, QApplication):
-                app.setStyleSheet(style_content)
-            else:
-                LOGGER.warning('No QApplication instance available while applying theme stylesheet.')
-            self._current_theme = theme_name
-            self._update_icons()
-            LOGGER.info(f'Switching to {theme_name} theme. Loaded from {style_file}')
-        else:
-            LOGGER.error(f'Failed to open stylesheet: {style_file}')
+        style_content = load_stylesheet(theme_name)
+        if style_content is None:
             self._statusBar.showMessage(f'Failed to load {theme_name} theme.', 3000)
+            return
+
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            app.setStyleSheet(style_content)
+        else:
+            LOGGER.warning('No QApplication instance available while applying theme stylesheet.')
+        self._current_theme = theme_name
+        self._update_icons()
+        LOGGER.info(f'Switched to {theme_name} theme.')
 
     def _update_icons(self):
         """Updates icons based on the current theme."""
-        suffix = '_white' if self._current_theme == 'dark' else ''
         icon_map = {
-            self.load_action: f'open{suffix}.png',
-            self.save_action: f'save{suffix}.png',
-            self.start_action: f'start{suffix}.png',
-            self.stop_action: f'stop{suffix}.png',
+            self.load_action: 'open',
+            self.save_action: 'save',
+            self.start_action: 'start',
+            self.stop_action: 'stop',
         }
-
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        icons_dir = os.path.join(base_dir, 'styles', 'icons')
-
         for action, icon_name in icon_map.items():
-            icon_path = os.path.join(icons_dir, icon_name)
-            if os.path.exists(icon_path):
-                action.setIcon(QIcon(icon_path))
-            else:
-                LOGGER.warning(f'Icon not found: {icon_path}')
+            icon = themed_icon(icon_name, self._current_theme)
+            if icon is not None:
+                action.setIcon(icon)
 
     def _update_status_label(self, text: str):
         """Updates the status label text and color based on the content."""
         self.status_label.setText(text)
-
-        # Default style
-        style = 'font-weight: bold; padding: 0 10px;'
-
-        lower_text = text.lower()
-        if 'running' in lower_text:
-            # Green for running
-            style += ' color: #2ecc71;'
-        elif 'error' in lower_text:
-            # Red for errors
-            style += ' color: #e74c3c;'
-
-        self.status_label.setStyleSheet(style)
+        self.status_label.setStyleSheet(status_label_style(text))

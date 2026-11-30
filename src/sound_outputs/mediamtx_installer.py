@@ -1,18 +1,14 @@
-import json
 import logging
 import os
 import platform
 import shutil
 import sys
 import tarfile
-import tempfile
-import urllib.request
 import zipfile
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal
-
 from constants import MEDIAMTX_BINARY
+from utils.github_installer import GitHubReleaseInstaller
 
 LOGGER = logging.getLogger(__name__)
 
@@ -43,72 +39,26 @@ def platform_asset_suffix(system: str | None = None, machine: str | None = None)
     return None
 
 
-class MediaMTXInstaller(QObject):
-    """Downloads and installs the MediaMTX binary from GitHub Releases.
+class MediaMTXInstaller(GitHubReleaseInstaller):
+    """Downloads and installs the MediaMTX binary from GitHub Releases (see `GitHubReleaseInstaller`)."""
 
-    Signals:
-        progress (int): Download progress 0–100.
-        finished (bool, str): True + empty string on success, False + error message on failure.
-    """
+    github_api_url = GITHUB_API_URL
+    display_name = 'MediaMTX'
 
-    progress = Signal(int)
-    finished = Signal(bool, str)
+    def _check_platform(self) -> None:
+        if platform_asset_suffix() is None:
+            raise RuntimeError(f'Unsupported platform: {sys.platform} / {platform.machine()}')
 
-    def __init__(self, install_dir: Path, parent=None):
-        super().__init__(parent)
-        self._install_dir = install_dir
+    def _asset_matches(self, name: str) -> bool:
+        suffix = platform_asset_suffix()
+        return suffix is not None and self.matches_suffix(name, suffix)
 
-    def run(self):
-        """Fetch, download and extract MediaMTX. Run in a worker thread."""
-        tmp_path: Path | None = None
-        try:
-            self._install_dir.mkdir(parents=True, exist_ok=True)
+    def _install(self, downloaded_file: Path) -> None:
+        self.extract_binary(downloaded_file, self._install_dir)
 
-            suffix = platform_asset_suffix()
-            if suffix is None:
-                raise RuntimeError(f'Unsupported platform: {sys.platform} / {platform.machine()}')
-
-            LOGGER.info('Fetching latest MediaMTX release info from GitHub...')
-            req = urllib.request.Request(
-                GITHUB_API_URL,
-                headers={'User-Agent': 'LiveTranslation-App', 'Accept': 'application/json'},
-            )
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                release = json.loads(resp.read().decode())
-
-            assets = release.get('assets', [])
-            asset = next((a for a in assets if self._asset_matches(a['name'], suffix)), None)
-            if asset is None:
-                available = [a['name'] for a in assets]
-                raise RuntimeError(f'No MediaMTX asset found matching "{suffix}".\nAvailable assets: {available}')
-
-            download_url = asset['browser_download_url']
-            total_size = asset.get('size', 0)
-            LOGGER.info(f'Downloading {asset["name"]} ({total_size} bytes) from {download_url}')
-
-            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-                tmp_path = Path(tmp.name)
-
-            def reporthook(block_num: int, block_size: int, file_size: int):
-                size = file_size if file_size > 0 else total_size
-                if size > 0:
-                    pct = int(min(block_num * block_size, size) * 100 / size)
-                    self.progress.emit(min(pct, 99))
-
-            urllib.request.urlretrieve(download_url, tmp_path, reporthook=reporthook)
-            self.progress.emit(99)
-
-            self.extract_binary(tmp_path, self._install_dir)
-
-            self.progress.emit(100)
-            LOGGER.info('MediaMTX installed successfully.')
-            self.finished.emit(True, '')
-        except Exception as e:
-            LOGGER.error(f'MediaMTX install failed: {e}', exc_info=True)
-            self.finished.emit(False, str(e))
-        finally:
-            if tmp_path and tmp_path.exists():
-                tmp_path.unlink(missing_ok=True)
+    @staticmethod
+    def matches_suffix(name: str, suffix: str) -> bool:
+        return name.startswith('mediamtx_') and name.endswith(suffix)
 
     @staticmethod
     def extract_binary(archive_path: Path, install_dir: Path) -> Path:
@@ -141,7 +91,3 @@ class MediaMTXInstaller(QObject):
             os.chmod(target, 0o755)
         LOGGER.info(f'MediaMTX binary installed to {target}')
         return target
-
-    @staticmethod
-    def _asset_matches(name: str, suffix: str) -> bool:
-        return name.startswith('mediamtx_') and name.endswith(suffix)

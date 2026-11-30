@@ -180,6 +180,11 @@ class TestConfigManager(unittest.TestCase):
         settings = ConfigManager.create_user_config(raw).output_settings.webrtc_settings
         self.assertEqual(settings.hostname, '')
 
+    def test_theme_is_loaded_and_validated(self):
+        self.assertEqual(ConfigManager.create_user_config({}).theme, 'light')
+        self.assertEqual(ConfigManager.create_user_config({'theme': 'dark'}).theme, 'dark')
+        self.assertEqual(ConfigManager.create_user_config({'theme': 'neon'}).theme, 'light')
+
     def test_webrtc_settings_are_stored(self):
         raw = {'output_settings': {'output_method': 'webrtc', 'webrtc_settings': {'web_port': 9001}}}
         stored = asdict(ConfigManager.create_user_config(raw))['output_settings']

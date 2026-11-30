@@ -1,17 +1,13 @@
 import logging
 import threading
-from typing import Dict, Optional
+from typing import Optional
 
 from PySide6.QtCore import QObject, Signal
 
 from config.model.config_models import UserConfig
 from sound_inputs.microphone import Microphone
-from sound_outputs.mumble import MumbleClient
-from sound_outputs.speaker import create_speaker_outputs
-from sound_outputs.webrtc_output import WebRTCOutput
-from translation import SoundOutput, Translation, Translator
-from translators.aws_translator import AWSTranslator
-from translators.google_translator import GoogleTranslator
+from translation import Translation
+from translators.factory import create_outputs, create_translator
 from translators.translation_callbacks import TranslationCallbacks
 from web.transcript_hub import TranscriptHub
 
@@ -58,8 +54,8 @@ class TranslationController(QObject):
         LOGGER.debug('Initiating translation service setup.')
 
         try:
-            translator, target_languages = self._create_translator(config)
-            lang_to_output = self._create_outputs(config, target_languages)
+            translator, target_languages = create_translator(config, self._callbacks)
+            lang_to_output = create_outputs(config, target_languages)
             microphone = Microphone(config.input_settings)
             LOGGER.debug('Microphone input initialized.')
 
@@ -90,82 +86,6 @@ class TranslationController(QObject):
 
         shutdown_thread = threading.Thread(target=self._shutdown_and_join, daemon=True)
         shutdown_thread.start()
-
-    def _create_translator(self, config: UserConfig) -> tuple[Translator, dict]:
-        """Instantiates the correct Translator based on config and returns it with its target language dict."""
-        translator_type = config.translator_settings.translator
-
-        if translator_type == 'aws':
-            aws_settings = config.translator_settings.aws_settings
-            if aws_settings is None:
-                raise ValueError('AWS translator selected but AWS settings are not configured.')
-
-            translator = AWSTranslator(
-                aws_settings,
-                config.input_settings,
-                config.output_settings,
-                self._callbacks,
-                config.translator_settings.segmentation,
-            )
-            LOGGER.debug('AWS Translator initialized.')
-            return translator, aws_settings.target_languages
-
-        if translator_type == 'google':
-            google_settings = config.translator_settings.google_settings
-            if google_settings is None:
-                raise ValueError('Google translator selected but Google settings are not configured.')
-
-            translator = GoogleTranslator(
-                google_settings,
-                config.input_settings,
-                config.output_settings,
-                self._callbacks,
-                config.translator_settings.segmentation,
-            )
-            LOGGER.debug('Google Translator initialized.')
-
-            return translator, google_settings.target_languages
-
-        raise ValueError(f'Translator type "{translator_type}" not supported.')
-
-    def _create_outputs(self, config: UserConfig, target_languages: dict) -> Dict[str, SoundOutput]:
-        """Instantiates and connects the correct SoundOutput instances for each target language."""
-        output_method = config.output_settings.output_method
-        lang_to_output: Dict[str, SoundOutput] = {}
-
-        if output_method == 'speaker':
-            lang_to_output.update(create_speaker_outputs(config.output_settings, target_languages))
-            LOGGER.debug('Speaker outputs initialized for languages: %s', list(target_languages))
-
-        elif output_method == 'mumble':
-            if not target_languages:
-                raise ValueError('Mumble output requires at least one target language.')
-
-            for lang in target_languages:
-                client = MumbleClient(config.output_settings, lang)
-                client.connect()
-                lang_to_output[lang] = client
-                LOGGER.debug('Mumble client initialized and connected for language: %s', lang)
-
-        elif output_method == 'webrtc':
-            if not target_languages:
-                raise ValueError('WebRTC output requires at least one target language.')
-
-            try:
-                for lang in target_languages:
-                    output = WebRTCOutput(config.output_settings, lang)
-                    output.connect()
-                    lang_to_output[lang] = output
-                    LOGGER.debug('WebRTC output initialized and connected for language: %s', lang)
-            except Exception:
-                for output in lang_to_output.values():
-                    output.stop_audio_stream()
-                raise
-
-        else:
-            raise ValueError(f'Unsupported output method "{output_method}" selected.')
-
-        return lang_to_output
 
     def _on_target_text(self, language: str, text: str) -> None:
         """Forwards translated text to the GUI and, if set, to the web UI transcript hub."""

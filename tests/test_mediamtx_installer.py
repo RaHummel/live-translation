@@ -28,8 +28,8 @@ class TestPlatformAssetSuffix(unittest.TestCase):
         self.assertIsNone(platform_asset_suffix('sunos5', 'x86_64'))
 
     def test_asset_matches(self):
-        self.assertTrue(MediaMTXInstaller._asset_matches('mediamtx_v1.9.0_darwin_arm64.tar.gz', '_darwin_arm64.tar.gz'))
-        self.assertFalse(MediaMTXInstaller._asset_matches('checksums.sha256', '_darwin_arm64.tar.gz'))
+        self.assertTrue(MediaMTXInstaller.matches_suffix('mediamtx_v1.9.0_darwin_arm64.tar.gz', '_darwin_arm64.tar.gz'))
+        self.assertFalse(MediaMTXInstaller.matches_suffix('checksums.sha256', '_darwin_arm64.tar.gz'))
 
 
 class TestExtractBinary(unittest.TestCase):

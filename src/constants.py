@@ -18,6 +18,8 @@ MAX_BACKLOG_S_RANGE = (1.5, 60.0)
 
 OUTPUT = ['speaker', 'mumble', 'webrtc']
 
+THEMES = ('light', 'dark')
+
 MURMUR_BINARY = 'mumble-server.exe' if sys.platform == 'win32' else 'murmurd'
 MUMBLE_DEFAULT_PORT = 64738
 # Username suffix used by AI translator clients (e.g. "en_ai_translator").
