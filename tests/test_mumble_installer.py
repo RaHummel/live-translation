@@ -1,85 +1,67 @@
-import json
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
-from sound_outputs.mumble_installer import MumbleInstaller
-
-
-class TestMumbleInstallerAssetMatching(unittest.TestCase):
-    @patch('sound_outputs.mumble_installer.sys.platform', 'darwin')
-    def test_asset_matches_macos(self):
-        installer = MumbleInstaller(Path('/tmp/install'))
-        self.assertTrue(installer._asset_matches('mumble_server-1.5.0.x64.macos'))
-        self.assertFalse(installer._asset_matches('mumble_server-1.5.0.x64.exe'))
-
-    @patch('sound_outputs.mumble_installer.sys.platform', 'win32')
-    def test_asset_matches_windows(self):
-        installer = MumbleInstaller(Path('/tmp/install'))
-        self.assertTrue(installer._asset_matches('mumble_server-1.5.0.x64.exe'))
-        self.assertFalse(installer._asset_matches('mumble_server-1.5.0.x64.macos'))
-
-    @patch('sound_outputs.mumble_installer.sys.platform', 'linux')
-    def test_asset_matches_unsupported_platform(self):
-        installer = MumbleInstaller(Path('/tmp/install'))
-        self.assertFalse(installer._asset_matches('mumble_server-1.5.0.x64.macos'))
+from servers.mumble.installer import MumbleInstaller
 
 
-class TestMumbleInstallerRun(unittest.TestCase):
+class TestMumbleInstallerAssetSelection(unittest.TestCase):
     def setUp(self):
-        self.install_dir = Path('/tmp/mumble-install-test')
-        self.installer = MumbleInstaller(self.install_dir)
-        self.installer.progress = MagicMock()
-        self.installer.finished = MagicMock()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.installer = MumbleInstaller(Path(temporary.name))
 
-    @patch('sound_outputs.mumble_installer.Path.mkdir')
-    @patch('sound_outputs.mumble_installer.urllib.request.urlopen')
-    def test_run_emits_failure_when_no_matching_asset(self, mock_urlopen, _mock_mkdir):
-        release = {'assets': [{'name': 'mumble-1.5.0.x64.exe', 'browser_download_url': 'http://x', 'size': 10}]}
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = json.dumps(release).encode()
-        mock_urlopen.return_value.__enter__.return_value = mock_resp
+    @patch('servers.mumble.installer.sys.platform', 'darwin')
+    @patch.object(MumbleInstaller, '_fetch_releases')
+    def test_uses_latest_stable_release_with_macos_server_asset(self, fetch_releases):
+        fetch_releases.return_value = [
+            {
+                'tag_name': 'v1.6.0-alpha2',
+                'prerelease': True,
+                'assets': [{'name': 'mumble_server-1.6.1001.x64.macos'}],
+            },
+            {
+                'tag_name': 'v1.5.901',
+                'prerelease': False,
+                'assets': [
+                    {'name': 'mumble_client-1.5.901.x64.macos'},
+                    {'name': 'mumble_server-1.5.901.x64.macos'},
+                ],
+            },
+        ]
 
-        with patch('sound_outputs.mumble_installer.sys.platform', 'darwin'):
-            self.installer.run()
+        release = self.installer._fetch_latest_release()
 
-        self.installer.finished.emit.assert_called_once()
-        success, message = self.installer.finished.emit.call_args[0]
-        self.assertFalse(success)
-        self.assertIn('No matching asset', message)
+        self.assertEqual(release['tag_name'], 'v1.5.901')
+        fetch_releases.assert_called_once_with()
 
-    @patch('sound_outputs.mumble_installer.Path.mkdir')
-    @patch('sound_outputs.mumble_installer.urllib.request.urlopen')
-    def test_run_emits_failure_when_request_fails(self, mock_urlopen, _mock_mkdir):
-        mock_urlopen.side_effect = OSError('network down')
-
-        self.installer.run()
-
-        self.installer.finished.emit.assert_called_once_with(False, 'network down')
-
-    @patch('sound_outputs.mumble_installer.os.chmod')
-    @patch('sound_outputs.mumble_installer.shutil.copy2')
-    @patch('sound_outputs.mumble_installer.Path.mkdir')
-    @patch('sound_outputs.mumble_installer.urllib.request.urlretrieve')
-    @patch('sound_outputs.mumble_installer.urllib.request.urlopen')
-    def test_run_success_on_macos_extracts_binary(
-        self, mock_urlopen, mock_urlretrieve, _mock_mkdir, mock_copy2, mock_chmod
-    ):
+    @patch('servers.mumble.installer.sys.platform', 'darwin')
+    @patch.object(MumbleInstaller, '_fetch_releases')
+    def test_prefers_asset_in_latest_release(self, fetch_releases):
         release = {
-            'assets': [{'name': 'mumble_server-1.5.0.x64.macos', 'browser_download_url': 'http://x', 'size': 10}]
+            'tag_name': 'v1.5.939',
+            'prerelease': False,
+            'assets': [{'name': 'mumble_server-1.5.939.x64.macos'}],
         }
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = json.dumps(release).encode()
-        mock_urlopen.return_value.__enter__.return_value = mock_resp
+        fetch_releases.return_value = [release]
 
-        with (
-            patch('sound_outputs.mumble_installer.sys.platform', 'darwin'),
-            patch('sound_outputs.mumble_installer.Path.exists', return_value=True),
-            patch('sound_outputs.mumble_installer.Path.unlink'),
-        ):
-            self.installer.run()
+        self.assertIs(self.installer._fetch_latest_release(), release)
+        fetch_releases.assert_called_once_with()
 
-        mock_copy2.assert_called_once()
-        mock_chmod.assert_called_once()
-        self.installer.finished.emit.assert_called_once_with(True, '')
-        self.installer.progress.emit.assert_any_call(100)
+    @patch('servers.mumble.installer.sys.platform', 'win32')
+    @patch.object(MumbleInstaller, '_fetch_releases')
+    def test_selects_latest_release_with_windows_asset(self, fetch_releases):
+        latest = {
+            'tag_name': 'v1.5.939',
+            'prerelease': False,
+            'assets': [{'name': 'mumble_server-1.5.939.x64.exe'}],
+        }
+        fetch_releases.return_value = [latest]
+
+        self.assertIs(self.installer._fetch_latest_release(), latest)
+        fetch_releases.assert_called_once_with()
+
+
+if __name__ == '__main__':
+    unittest.main()

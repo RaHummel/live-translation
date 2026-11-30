@@ -53,6 +53,7 @@ hidden_imports = [
     'google.protobuf',
     'google.protobuf.descriptor',
     'google.protobuf.message',
+    'segno',
     # AWS SDK modules
     'botocore.vendored',
     'botocore.vendored.requests',
@@ -60,7 +61,9 @@ hidden_imports = [
 
 # Data files to include
 datas = [
-    ('src/styles', 'styles'),  # Include themes and icons
+    ('src/gui/styles', 'gui/styles'),  # Include themes and icons
+    ('src/servers/webrtc/static', 'servers/webrtc/static'),  # Listener web UI for the WebRTC output
+    ('img/live-translation-app.ico', 'img'),  # Window/taskbar icon
 ]
 
 # Binary files (shared libraries)

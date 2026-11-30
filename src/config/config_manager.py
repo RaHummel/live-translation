@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+import tempfile
+from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 
@@ -15,20 +17,25 @@ from config.model.config_models import (
     SpeakerSettings,
     TranslatorSettings,
     UserConfig,
+    WebRTCSettings,
 )
 from constants import (
     CHUNK_LEN,
-    GOOGLE_ENDPOINTING_SENSITIVITIES,
-    GOOGLE_STT_REGIONS,
     INPUT_CHANNELS,
     INPUT_SAMPLE_RATE,
     MAX_BACKLOG_S_RANGE,
     MAX_SEGMENT_WORDS_RANGE,
     MAX_SPEAKING_RATE_RANGE,
     MIN_SEGMENT_WORDS_RANGE,
+    MUMBLE_DEFAULT_PORT,
     OUTPUT_SAMPLE_RATE,
     SEGMENT_WORDS_MIN_GAP,
+    THEMES,
+    WEB_UI_DEFAULT_PORT,
+    Provider,
 )
+from constants.cloud import GOOGLE_ENDPOINTING_SENSITIVITIES, GOOGLE_STT_REGIONS
+from utils.network import normalize_hostname
 
 LOGGER = logging.getLogger(__name__)
 
@@ -49,9 +56,20 @@ class ConfigManager:
         Args:
             config_data (UserConfig): The configuration data to store.
         """
-        json_data = asdict(config_data)
-        with open(self._config_path, 'w') as file:
-            json.dump(json_data, file, indent=2)
+        self._store_json(asdict(config_data))
+
+    def _store_json(self, json_data: dict) -> None:
+        temporary_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode='w', encoding='utf-8', dir=self._config_path.parent, prefix='.config-', delete=False
+            ) as file:
+                temporary_path = Path(file.name)
+                json.dump(json_data, file, indent=2)
+            os.replace(temporary_path, self._config_path)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
 
     def load_config(self, config_path: str | Path | None = None) -> UserConfig:
         """
@@ -82,6 +100,24 @@ class ConfigManager:
 
         return ConfigManager.create_user_config(raw_config)
 
+    def reset_server_settings(self, server: str) -> None:
+        """Clear only this server's settings in memory and the persisted configuration."""
+        settings_name = {'mumble': 'mumble_settings', 'webrtc': 'webrtc_settings'}[server]
+        defaults = getattr(self.create_user_config({}).output_settings, settings_name)
+        setattr(self.config.output_settings, settings_name, deepcopy(defaults))
+        if self._config_path.exists():
+            with self._config_path.open(encoding='utf-8') as file:
+                raw = json.load(file)
+        else:
+            raw = asdict(self.config)
+        if not isinstance(raw, dict):
+            raise ValueError('The configuration file must contain a JSON object.')
+        output = raw.setdefault('output_settings', {})
+        if not isinstance(output, dict):
+            raise ValueError('Output settings must contain a JSON object.')
+        output[settings_name] = asdict(defaults)
+        self._store_json(raw)
+
     @staticmethod
     def get_app_config_dir() -> Path:
         """
@@ -101,6 +137,13 @@ class ConfigManager:
         config_dir.mkdir(parents=True, exist_ok=True)
 
         return config_dir
+
+    @staticmethod
+    def get_log_dir() -> Path:
+        """Returns the directory for application log files (created if missing)."""
+        log_dir = ConfigManager.get_app_config_dir() / 'logs'
+        log_dir.mkdir(parents=True, exist_ok=True)
+        return log_dir
 
     @staticmethod
     def _get_config_path() -> Path:
@@ -129,7 +172,12 @@ class ConfigManager:
             input_settings=ConfigManager._parse_input_settings(raw_config.get('input_settings', {})),
             output_settings=ConfigManager._parse_output_settings(raw_config.get('output_settings', {})),
             translator_settings=ConfigManager._parse_translator_settings(raw_config.get('translator_settings', {})),
+            theme=ConfigManager._parse_theme(raw_config.get('theme')),
         )
+
+    @staticmethod
+    def _parse_theme(raw) -> str:
+        return raw if raw in THEMES else 'light'
 
     @staticmethod
     def _parse_input_settings(raw: dict) -> InputSettings:
@@ -162,6 +210,10 @@ class ConfigManager:
         """
         raw_speaker = raw.get('speaker_settings', {})
         raw_mumble = raw.get('mumble_settings', {})
+        include_source_audio = raw.get('include_source_audio', True)
+        if not isinstance(include_source_audio, bool):
+            LOGGER.warning('Ignoring invalid original audio option %r.', include_source_audio)
+            include_source_audio = True
         speaker_channel_mapping = ConfigManager._parse_speaker_channel_mapping(
             raw_speaker.get('language_channel_mapping', {})
         )
@@ -176,12 +228,29 @@ class ConfigManager:
             ),
             mumble_settings=MumbleSettings(
                 ip_address=raw_mumble.get('ip_address', 'localhost'),
-                port=raw_mumble.get('port', 64738),
+                port=raw_mumble.get('port', MUMBLE_DEFAULT_PORT),
                 language_channel_mapping=raw_mumble.get('language_channel_mapping', {}),
                 use_custom_server=raw_mumble.get('use_custom_server', False),
                 superuser_password=raw_mumble.get('superuser_password', None),
             ),
+            webrtc_settings=ConfigManager._parse_webrtc_settings(raw.get('webrtc_settings', {})),
+            include_source_audio=include_source_audio,
         )
+
+    @staticmethod
+    def _parse_webrtc_settings(raw: dict) -> WebRTCSettings:
+        """Parse the WebRTC output settings, falling back to defaults for invalid values."""
+        web_port = raw.get('web_port', WEB_UI_DEFAULT_PORT)
+        if isinstance(web_port, bool) or not isinstance(web_port, int) or not 1 <= web_port <= 65535:
+            LOGGER.warning('Ignoring invalid WebRTC web port %r.', web_port)
+            web_port = WEB_UI_DEFAULT_PORT
+        host_ip = raw.get('host_ip', '')
+        if not isinstance(host_ip, str):
+            host_ip = ''
+        hostname = raw.get('hostname', '')
+        if not isinstance(hostname, str):
+            hostname = ''
+        return WebRTCSettings(web_port=web_port, host_ip=host_ip.strip(), hostname=normalize_hostname(hostname))
 
     @staticmethod
     def _parse_speaker_channel_mapping(raw: dict) -> dict[str, int]:
@@ -306,8 +375,12 @@ class ConfigManager:
         Returns:
             TranslatorSettings: The parsed translator settings.
         """
+        translator = raw.get('translator', Provider.AWS)
+        if translator not in set(Provider):
+            LOGGER.warning('Ignoring unknown translator %r.', translator)
+            translator = Provider.GOOGLE
         return TranslatorSettings(
-            translator=raw.get('translator', 'aws'),
+            translator=str(translator),
             aws_settings=ConfigManager._parse_aws_settings(raw.get('aws_settings', {})),
             google_settings=ConfigManager._parse_google_settings(raw.get('google_settings', {})),
             segmentation=ConfigManager._parse_segmentation_settings(raw.get('segmentation', {})),

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live Translation</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>Live Translation</h1>
+    <div id="status" class="status idle">Select a language</div>
+  </header>
+
+  <main>
+    <section id="channel-section">
+      <h2>Language</h2>
+      <div id="channels" class="channels" role="radiogroup" aria-label="Language channels">
+        <p class="hint">Loading channels…</p>
+      </div>
+      <div class="controls">
+        <button id="join-btn" class="primary" disabled>Listen</button>
+        <button id="leave-btn" class="secondary" hidden>Stop</button>
+        <label class="volume">
+          <span>Volume</span>
+          <input id="volume" type="range" min="0" max="1" step="0.05" value="1">
+        </label>
+      </div>
+    </section>
+
+    <section id="transcript-section">
+      <div class="transcript-header">
+        <h2>Translation</h2>
+        <div class="font-controls">
+          <button id="font-down" class="secondary small" aria-label="Smaller text">A−</button>
+          <button id="font-up" class="secondary small" aria-label="Larger text">A+</button>
+        </div>
+      </div>
+      <div id="transcript" class="transcript" aria-live="polite">
+        <p class="hint">The translated text will appear here.</p>
+      </div>
+    </section>
+  </main>
+
+  <audio id="audio" autoplay playsinline></audio>
+  <script src="/static/app.js"></script>
+</body>
+</html>

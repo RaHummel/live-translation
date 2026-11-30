@@ -3,7 +3,7 @@ from typing import AsyncGenerator, Dict
 
 from botocore.response import StreamingBody
 
-from translation import SoundInput, SoundOutput, Translator
+from core.interfaces import SoundInput, SoundOutput, Translator
 
 
 class SoundOutputStub(SoundOutput):
@@ -12,7 +12,7 @@ class SoundOutputStub(SoundOutput):
         self.played_bytes = None
         self.stop_called = False
 
-    async def play(self, output_bytes: StreamingBody) -> None:
+    async def play(self, output_bytes: StreamingBody, segment_id=None) -> None:
         self.play_called = True
         self.played_bytes = output_bytes
 

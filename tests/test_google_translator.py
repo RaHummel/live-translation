@@ -3,7 +3,7 @@ import io
 import unittest
 import wave
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 from google.api_core.exceptions import InvalidArgument
 from google.cloud.speech_v2.types import cloud_speech
@@ -17,7 +17,7 @@ from config.model.config_models import (
     SegmentationSettings,
     SpeakerSettings,
 )
-from translators.google_translator import GoogleTranslator
+from providers.google import GoogleTranslator
 
 EndpointingSensitivity = cloud_speech.StreamingRecognitionFeatures.EndpointingSensitivity
 
@@ -60,8 +60,8 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
 
     def _build_translator(self) -> GoogleTranslator:
         with (
-            patch('translators.google_translator.translate.TranslationServiceAsyncClient', return_value=MagicMock()),
-            patch('translators.google_translator.texttospeech.TextToSpeechAsyncClient', return_value=AsyncMock()),
+            patch('providers.google.translate.TranslationServiceAsyncClient', return_value=MagicMock()),
+            patch('providers.google.texttospeech.TextToSpeechAsyncClient', return_value=AsyncMock()),
         ):
             return GoogleTranslator(
                 self.google_settings,
@@ -255,7 +255,7 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
 
     # -- TTS / backlog control ---------------------------------------------------------------
 
-    async def test_google_tts_uses_speaking_rate_from_backlog_and_registers_playout(self):
+    async def test_speak_uses_speaking_rate_from_backlog_and_registers_playout(self):
         self.segmentation_settings.max_speaking_rate = 1.4
         self.segmentation_settings.max_backlog_s = 5.0
         translator = self._build_translator()
@@ -268,7 +268,7 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
         )
         translator._language_to_output = {'en-US': AsyncMock()}
 
-        await translator._google_tts('Hello world', 'en-US')
+        await translator._speak('Hello world', 'en-US')
 
         audio_config = translator._tts_client.synthesize_speech.await_args.kwargs['audio_config']
         self.assertAlmostEqual(audio_config.speaking_rate, 1.4)
@@ -276,7 +276,7 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(language, 'en-US')
         self.assertAlmostEqual(duration, 1.0)
 
-    async def test_google_tts_falls_back_when_speaking_rate_is_rejected(self):
+    async def test_speak_falls_back_when_speaking_rate_is_rejected(self):
         translator = self._build_translator()
         translator._pipeline.backlog_seconds = MagicMock(return_value=10.0)
 
@@ -286,7 +286,7 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
         sound_output = AsyncMock()
         translator._language_to_output = {'en-US': sound_output}
 
-        await translator._google_tts('Hello world', 'en-US')
+        await translator._speak('Hello world', 'en-US')
 
         calls = translator._tts_client.synthesize_speech.await_args_list
         rates = [c.kwargs['audio_config'].speaking_rate for c in calls]
@@ -327,7 +327,7 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
         translator = self._build_translator()
 
         translator._project_id = 'demo-project'
-        translator._google_tts = AsyncMock()
+        translator._speak = AsyncMock()
         translator._translate_client = MagicMock()
         translator._translate_client.translate_text = AsyncMock(
             return_value=SimpleNamespace(
@@ -344,13 +344,40 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs['mime_type'], 'text/plain')
         self.assertEqual(kwargs['source_language_code'], 'de')
         self.assertEqual(kwargs['target_language_code'], 'en')
-        translator._google_tts.assert_awaited_once_with('Hello world', 'en-US')
+        translator._speak.assert_awaited_once_with('Hello world', 'en-US', ANY)
+
+    async def test_translate_and_tts_uses_same_new_segment_id_for_text_and_audio(self):
+        translator = self._build_translator()
+        translator._translation_callbacks = MagicMock()
+        translator._speak = AsyncMock()
+        translator._translate_text = AsyncMock(return_value='Hello')
+
+        await translator._translate_and_tts('Hallo', 'en-US')
+        await translator._translate_and_tts('Hallo', 'en-US')
+
+        text_ids = [c.args[2] for c in translator._translation_callbacks.update_target_field.call_args_list]
+        audio_ids = [c.args[2] for c in translator._speak.await_args_list]
+        self.assertEqual(text_ids, audio_ids)
+        self.assertLess(text_ids[0], text_ids[1])
+
+    async def test_speak_passes_segment_id_to_output(self):
+        translator = self._build_translator()
+        translator._tts_client = AsyncMock()
+        translator._tts_client.synthesize_speech = AsyncMock(
+            return_value=SimpleNamespace(audio_content=self._wav(b'\x00\x10' * 10))
+        )
+        sound_output = AsyncMock()
+        translator._language_to_output = {'en-US': sound_output}
+
+        await translator._speak('Hello world', 'en-US', 42)
+
+        self.assertEqual(sound_output.play.await_args.kwargs['segment_id'], 42)
 
     async def test_translate_and_tts_skips_tts_when_translation_is_empty(self):
         translator = self._build_translator()
 
         translator._project_id = 'demo-project'
-        translator._google_tts = AsyncMock()
+        translator._speak = AsyncMock()
         translator._translate_client = MagicMock()
         translator._translate_client.translate_text = AsyncMock(
             return_value=SimpleNamespace(translations=[SimpleNamespace(translated_text='')])
@@ -358,7 +385,7 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
 
         await translator._translate_and_tts('Hallo Welt', 'en-US')
 
-        translator._google_tts.assert_not_awaited()
+        translator._speak.assert_not_awaited()
 
     async def test_translate_and_tts_does_nothing_without_project_id(self):
         translator = self._build_translator()
@@ -371,9 +398,9 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
 
         translator._translate_client.translate_text.assert_not_awaited()
 
-    # -- _google_tts -------------------------------------------------------------------------
+    # -- _speak -------------------------------------------------------------------------
 
-    async def test_google_tts_strips_wav_header_before_playback(self):
+    async def test_speak_strips_wav_header_before_playback(self):
         translator = self._build_translator()
 
         raw_pcm = b'\x01\x02\x03\x04'
@@ -392,7 +419,7 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
         sound_output = AsyncMock()
         translator._language_to_output = {'en-US': sound_output}
 
-        await translator._google_tts('Hello world', 'en-US')
+        await translator._speak('Hello world', 'en-US')
 
         sound_output.play.assert_awaited_once()
         played_stream = sound_output.play.await_args.args[0]
@@ -410,9 +437,9 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
             yield  # pragma: no cover - makes this an async generator
 
         with (
-            patch('translators.google_translator.speech.SpeechAsyncClient', return_value=MagicMock()),
-            patch('translators.google_translator.translate.TranslationServiceAsyncClient', return_value=MagicMock()),
-            patch('translators.google_translator.texttospeech.TextToSpeechAsyncClient', return_value=AsyncMock()),
+            patch('providers.google.speech.SpeechAsyncClient', return_value=MagicMock()),
+            patch('providers.google.translate.TranslationServiceAsyncClient', return_value=MagicMock()),
+            patch('providers.google.texttospeech.TextToSpeechAsyncClient', return_value=AsyncMock()),
         ):
             await translator.start_translation({}, mic_stream(), shutdown_event)
 

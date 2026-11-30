@@ -16,7 +16,7 @@ from config.model.config_models import (
     SegmentationSettings,
     SpeakerSettings,
 )
-from translators.aws_translator import AWSTranslator, TranscriptEventHandler
+from providers.aws import AWSTranslator, TranscriptEventHandler
 
 from .stubs import SoundOutputStub
 
@@ -49,7 +49,7 @@ class TestAWSTranslator(unittest.IsolatedAsyncioTestCase):
         )
         self.segmentation_settings = SegmentationSettings(max_speaking_rate=1.4, max_backlog_s=5.0)
 
-        with patch('boto3.client'), patch('translators.aws_translator.TranscribeStreamingClient'):
+        with patch('boto3.client'), patch('providers.aws.TranscribeStreamingClient'):
             self.translator = AWSTranslator(
                 self.aws_settings,
                 self.input_settings,
@@ -150,7 +150,7 @@ class TestAWSTranslator(unittest.IsolatedAsyncioTestCase):
         self.translator._language_to_output = {'en-US': sound_output}
         self.translator._pipeline.register_playout = MagicMock()
 
-        await self.translator._aws_polly_tts('Hello', 'en-US')
+        await self.translator._speak('Hello', 'en-US')
 
         kwargs = self.translator._polly.synthesize_speech.call_args.kwargs
         self.assertEqual(kwargs['Text'], 'Hello')
@@ -169,7 +169,7 @@ class TestAWSTranslator(unittest.IsolatedAsyncioTestCase):
             return_value={'AudioStream': io.BytesIO(ONE_SECOND_PCM + ONE_SECOND_SILENCE)}
         )
 
-        await self.translator._aws_polly_tts('Hello.', 'en-US')
+        await self.translator._speak('Hello.', 'en-US')
 
         _language, duration = self.translator._pipeline.register_playout.call_args.args
         self.assertAlmostEqual(duration, 1.0 + 0.30 / 1.4, places=3)
@@ -181,7 +181,7 @@ class TestAWSTranslator(unittest.IsolatedAsyncioTestCase):
             return_value={'AudioStream': io.BytesIO(b'\x00\x00' * 1600)}
         )
 
-        await self.translator._aws_polly_tts('Hello', 'en-US')
+        await self.translator._speak('Hello', 'en-US')
 
         self.assertFalse(sound_output.play_called)
 
@@ -189,7 +189,7 @@ class TestAWSTranslator(unittest.IsolatedAsyncioTestCase):
         self.translator._language_to_output = {'en-US': SoundOutputStub()}
         self.translator._pipeline.backlog_seconds = MagicMock(return_value=10.0)
 
-        await self.translator._aws_polly_tts('Tom & Jerry <3', 'en-US')
+        await self.translator._speak('Tom & Jerry <3', 'en-US')
 
         kwargs = self.translator._polly.synthesize_speech.call_args.kwargs
         self.assertEqual(kwargs['TextType'], 'ssml')
@@ -202,7 +202,7 @@ class TestAWSTranslator(unittest.IsolatedAsyncioTestCase):
         rejected = ClientError({'Error': {'Code': 'InvalidSsmlException', 'Message': 'no'}}, 'SynthesizeSpeech')
         self.translator._polly.synthesize_speech = MagicMock(side_effect=[rejected, polly_response()])
 
-        await self.translator._aws_polly_tts('Hello', 'en-US')
+        await self.translator._speak('Hello', 'en-US')
 
         calls = self.translator._polly.synthesize_speech.call_args_list
         self.assertEqual(calls[0].kwargs['TextType'], 'ssml')
@@ -212,11 +212,11 @@ class TestAWSTranslator(unittest.IsolatedAsyncioTestCase):
 
     async def test_translate_and_tts_skips_tts_for_empty_translation(self):
         self.translator._translate.translate_text = MagicMock(return_value={'TranslatedText': ''})
-        self.translator._aws_polly_tts = AsyncMock()
+        self.translator._speak = AsyncMock()
 
         await self.translator._translate_and_tts('Hallo', 'en-US')
 
-        self.translator._aws_polly_tts.assert_not_awaited()
+        self.translator._speak.assert_not_awaited()
 
     # -- helpers -----------------------------------------------------------------------------
 
