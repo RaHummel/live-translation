@@ -1,0 +1,60 @@
+"""Abstract interfaces connecting audio input, translation providers and audio outputs."""
+
+import asyncio
+from abc import ABC, abstractmethod
+from typing import AsyncGenerator, Dict, Optional, Protocol
+
+
+class AudioReadableStream(Protocol):
+    def read(self, amt: Optional[int] = None) -> bytes:
+        """Reads up to amt bytes from an audio stream-like source."""
+
+    def close(self) -> None:
+        """Closes the stream and frees related resources."""
+
+
+class SoundInput(ABC):
+    @abstractmethod
+    def get_audio_stream(self, shutdown_event: asyncio.Event) -> AsyncGenerator[bytes, None]:
+        """Gets the audio stream from the input device.
+
+        Args:
+            shutdown_event (asyncio.Event): An event to signal shutdown.
+        Returns:
+            AsyncGenerator[bytes, None]: An asynchronous generator yielding audio chunks.
+        """
+
+    @abstractmethod
+    def stop_audio_stream(self):
+        """Stops the audio stream and cleans up resources."""
+
+
+class SoundOutput(ABC):
+    @abstractmethod
+    async def play(self, output_bytes: AudioReadableStream) -> None:
+        """Plays the output audio bytes.
+
+        Args:
+            output_bytes (AudioReadableStream): The audio stream to play.
+        """
+
+    @abstractmethod
+    def stop_audio_stream(self) -> None:
+        """Stops the audio stream and cleans up resources."""
+
+
+class Translator(ABC):
+    @abstractmethod
+    async def start_translation(
+        self,
+        language_to_output: Dict[str, SoundOutput],
+        mic_stream: AsyncGenerator[bytes, None],
+        shutdown_event: asyncio.Event,
+    ) -> None:
+        """Starts the translation process.
+
+        Args:
+            language_to_output: Dict[str, SoundOutput]: Mapping of target language code to SoundOutput.
+            mic_stream (AsyncGenerator[bytes, None]): An asynchronous generator yielding audio chunks.
+            shutdown_event (asyncio.Event): An event to signal shutdown.
+        """

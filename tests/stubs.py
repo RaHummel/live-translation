@@ -3,7 +3,7 @@ from typing import AsyncGenerator, Dict
 
 from botocore.response import StreamingBody
 
-from translation import SoundInput, SoundOutput, Translator
+from core.interfaces import SoundInput, SoundOutput, Translator
 
 
 class SoundOutputStub(SoundOutput):

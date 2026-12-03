@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import MagicMock
 
 from config.model.config_models import MumbleSettings, OutputSettings, SpeakerSettings
-from sound_outputs.webrtc_output import WebRTCOutput
+from outputs.webrtc import WebRTCOutput
 
 
 def _settings(sample_rate: int = 16000) -> OutputSettings:

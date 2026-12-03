@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from controllers.mumble_server_controller import _EBADARCH, MumbleServerController, _ServerStartWorker
+from servers.mumble.server_controller import _EBADARCH, MumbleServerController, _ServerStartWorker
 from utils.network import port_open
 
 
@@ -45,7 +45,7 @@ class TestMumbleServerController(unittest.TestCase):
 
         self.controller.server_started.emit.assert_called_once()
 
-    @patch('controllers.mumble_server_controller.Path.exists', return_value=False)
+    @patch('servers.mumble.server_controller.Path.exists', return_value=False)
     def test_start_emits_error_when_binary_missing(self, _mock_exists):
         self.controller.start('pw')
 
@@ -83,7 +83,7 @@ class TestMumbleServerController(unittest.TestCase):
 
         self.controller.channels_sync_error.emit.assert_called_once_with('Mumble server is not running.')
 
-    @patch('controllers.mumble_server_controller.threading.Thread')
+    @patch('servers.mumble.server_controller.threading.Thread')
     def test_sync_channels_starts_thread_when_running(self, mock_thread):
         mock_process = MagicMock()
         mock_process.poll.return_value = None
@@ -142,7 +142,7 @@ class TestServerStartWorker(unittest.TestCase):
         self.assertFalse(_ServerStartWorker._use_new_opts((1, 3, 0)))
         self.assertFalse(_ServerStartWorker._use_new_opts(None))
 
-    @patch('controllers.mumble_server_controller.subprocess.run')
+    @patch('servers.mumble.server_controller.subprocess.run')
     def test_detect_murmur_version_parses_output(self, mock_run):
         mock_run.return_value = MagicMock(stdout='Murmur 1.4.230 (v1.4.230)\n', stderr='')
 
@@ -150,7 +150,7 @@ class TestServerStartWorker(unittest.TestCase):
 
         self.assertEqual(version, (1, 4, 230))
 
-    @patch('controllers.mumble_server_controller.subprocess.run')
+    @patch('servers.mumble.server_controller.subprocess.run')
     def test_detect_murmur_version_returns_none_when_unparseable(self, mock_run):
         mock_run.return_value = MagicMock(stdout='', stderr='')
 
@@ -161,7 +161,7 @@ class TestServerStartWorker(unittest.TestCase):
     def test_port_open_false_when_connection_fails(self):
         self.assertFalse(port_open(1))  # port 1 unlikely open/reserved
 
-    @patch('controllers.mumble_server_controller.subprocess.Popen')
+    @patch('servers.mumble.server_controller.subprocess.Popen')
     @patch.object(_ServerStartWorker, '_detect_murmur_version', return_value=None)
     def test_run_reports_rosetta_hint_on_bad_cpu_type(self, _mock_version, mock_popen):
         mock_popen.side_effect = OSError(_EBADARCH, 'Bad CPU type in executable')

@@ -11,7 +11,7 @@ from config.model.config_models import (
     UserConfig,
 )
 from controllers.translation_controller import TranslationController
-from translators.factory import create_outputs
+from core.factory import create_outputs
 
 from .stubs import SoundInputStub, SoundOutputStub, TranslatorStub
 
@@ -38,10 +38,10 @@ class TestTranslationController(unittest.TestCase):
             ),
         )
 
-    @patch('translators.factory.AWSTranslator')
-    @patch('translators.factory.create_speaker_outputs')
+    @patch('core.factory.AWSTranslator')
+    @patch('core.factory.create_speaker_outputs')
     @patch('controllers.translation_controller.Microphone')
-    @patch('controllers.translation_controller.Translation')
+    @patch('controllers.translation_controller.TranslationRunner')
     @patch('controllers.translation_controller.threading.Thread')
     def test_start_service_success_speaker(self, mock_thread, mock_translation, mock_mic, mock_outputs, mock_aws):
         # Arrange
@@ -103,7 +103,7 @@ class TestTranslationController(unittest.TestCase):
         mock_thread.join.assert_called_once_with(timeout=10)
         self.controller.status_label_signal.emit.assert_any_call('Status: Stopped')
 
-    @patch('translators.factory.WebRTCOutput')
+    @patch('core.factory.WebRTCOutput')
     def test_create_outputs_webrtc_connects_each_language(self, mock_output_cls):
         self.config.output_settings.output_method = 'webrtc'
         outputs = create_outputs(self.config, {'de-DE': None, 'en-US': None})
@@ -111,7 +111,7 @@ class TestTranslationController(unittest.TestCase):
         self.assertEqual(set(outputs), {'de-DE', 'en-US'})
         self.assertEqual(mock_output_cls.return_value.connect.call_count, 2)
 
-    @patch('translators.factory.WebRTCOutput')
+    @patch('core.factory.WebRTCOutput')
     def test_create_outputs_webrtc_cleans_up_on_failure(self, mock_output_cls):
         first, second = MagicMock(), MagicMock()
         second.connect.side_effect = ConnectionError('down')

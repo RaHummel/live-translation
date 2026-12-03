@@ -3,7 +3,7 @@ import struct
 import threading
 import unittest
 
-from sound_outputs.rtsp_publisher import (
+from outputs.rtsp_publisher import (
     OPUS_PAYLOAD_TYPE,
     RtspError,
     RtspOpusPublisher,

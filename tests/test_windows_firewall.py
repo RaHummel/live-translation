@@ -2,8 +2,8 @@ import ctypes as real_ctypes
 import unittest
 from unittest.mock import MagicMock, patch
 
-from utils import windows_firewall
-from utils.windows_firewall import FirewallRule, add_firewall_rules_elevated, firewall_rules_exist
+from servers import windows_firewall
+from servers.windows_firewall import FirewallRule, add_firewall_rules_elevated, firewall_rules_exist
 
 
 def _mock_ctypes() -> MagicMock:
@@ -16,12 +16,12 @@ def _mock_ctypes() -> MagicMock:
 
 
 class TestFirewallRulesExist(unittest.TestCase):
-    @patch('utils.windows_firewall.sys.platform', 'darwin')
+    @patch('servers.windows_firewall.sys.platform', 'darwin')
     def test_returns_false_on_non_windows(self):
         self.assertFalse(firewall_rules_exist(64738))
 
-    @patch('utils.windows_firewall.subprocess.run')
-    @patch('utils.windows_firewall.sys.platform', 'win32')
+    @patch('servers.windows_firewall.subprocess.run')
+    @patch('servers.windows_firewall.sys.platform', 'win32')
     def test_returns_true_when_both_rules_found(self, mock_run):
         mock_run.return_value = MagicMock(
             stdout='Rule Name: LiveTranslation Mumble TCP 64738\n----\n Rule Name: LiveTranslation Mumble UDP 64738'
@@ -29,26 +29,26 @@ class TestFirewallRulesExist(unittest.TestCase):
         self.assertTrue(firewall_rules_exist(64738))
         self.assertEqual(mock_run.call_count, 2)
 
-    @patch('utils.windows_firewall.subprocess.run')
-    @patch('utils.windows_firewall.sys.platform', 'win32')
+    @patch('servers.windows_firewall.subprocess.run')
+    @patch('servers.windows_firewall.sys.platform', 'win32')
     def test_returns_false_when_rule_missing(self, mock_run):
         mock_run.return_value = MagicMock(stdout='No rules match the specified criteria.\n')
         self.assertFalse(firewall_rules_exist(64738))
 
-    @patch('utils.windows_firewall.subprocess.run', side_effect=OSError('netsh missing'))
-    @patch('utils.windows_firewall.sys.platform', 'win32')
+    @patch('servers.windows_firewall.subprocess.run', side_effect=OSError('netsh missing'))
+    @patch('servers.windows_firewall.sys.platform', 'win32')
     def test_returns_false_on_query_error(self, _mock_run):
         self.assertFalse(firewall_rules_exist(64738))
 
 
 class TestAddFirewallRulesElevated(unittest.TestCase):
-    @patch('utils.windows_firewall.sys.platform', 'darwin')
+    @patch('servers.windows_firewall.sys.platform', 'darwin')
     def test_returns_false_on_non_windows(self):
         success, error = add_firewall_rules_elevated(64738)
         self.assertFalse(success)
         self.assertIn('Windows', error)
 
-    @patch('utils.windows_firewall.sys.platform', 'win32')
+    @patch('servers.windows_firewall.sys.platform', 'win32')
     def test_returns_false_when_uac_denied(self):
         with patch.object(windows_firewall, 'ctypes', _mock_ctypes()) as mock_ctypes:
             mock_ctypes.windll.shell32.ShellExecuteExW.return_value = False
@@ -59,7 +59,7 @@ class TestAddFirewallRulesElevated(unittest.TestCase):
             self.assertFalse(success)
             self.assertIn('denied', error)
 
-    @patch('utils.windows_firewall.sys.platform', 'win32')
+    @patch('servers.windows_firewall.sys.platform', 'win32')
     def test_returns_true_on_success(self):
         with patch.object(windows_firewall, 'ctypes', _mock_ctypes()) as mock_ctypes:
 
@@ -80,7 +80,7 @@ class TestAddFirewallRulesElevated(unittest.TestCase):
             mock_ctypes.windll.kernel32.WaitForSingleObject.assert_called_once()
             mock_ctypes.windll.kernel32.CloseHandle.assert_called_once()
 
-    @patch('utils.windows_firewall.sys.platform', 'win32')
+    @patch('servers.windows_firewall.sys.platform', 'win32')
     def test_returns_false_when_netsh_exits_with_error(self):
         with patch.object(windows_firewall, 'ctypes', _mock_ctypes()) as mock_ctypes:
 
@@ -99,7 +99,7 @@ class TestAddFirewallRulesElevated(unittest.TestCase):
             self.assertFalse(success)
             self.assertIn('error code', error)
 
-    @patch('utils.windows_firewall.sys.platform', 'win32')
+    @patch('servers.windows_firewall.sys.platform', 'win32')
     def test_returns_false_when_process_handle_missing(self):
         with patch.object(windows_firewall, 'ctypes', _mock_ctypes()) as mock_ctypes:
             # hProcess stays 0 (falsy) — ShellExecuteExW "succeeded" but gave no handle back.
@@ -112,8 +112,8 @@ class TestAddFirewallRulesElevated(unittest.TestCase):
 
 
 class TestCustomFirewallRules(unittest.TestCase):
-    @patch('utils.windows_firewall.subprocess.run')
-    @patch('utils.windows_firewall.sys.platform', 'win32')
+    @patch('servers.windows_firewall.subprocess.run')
+    @patch('servers.windows_firewall.sys.platform', 'win32')
     def test_custom_rules_are_queried(self, mock_run):
         rules = [FirewallRule('Web TCP 8080', 'TCP', 8080), FirewallRule('ICE UDP 8189', 'UDP', 8189)]
         mock_run.return_value = MagicMock(stdout='Rule Name: Web TCP 8080\nRule Name: ICE UDP 8189')
@@ -121,7 +121,7 @@ class TestCustomFirewallRules(unittest.TestCase):
         queried = [call.args[0][-1] for call in mock_run.call_args_list]
         self.assertEqual(queried, ['name=Web TCP 8080', 'name=ICE UDP 8189'])
 
-    @patch('utils.windows_firewall.sys.platform', 'win32')
+    @patch('servers.windows_firewall.sys.platform', 'win32')
     def test_custom_rules_build_netsh_command(self):
         rules = [FirewallRule('Web TCP 8080', 'TCP', 8080), FirewallRule('ICE UDP 8189', 'UDP', 8189)]
         with patch.object(windows_firewall, 'ctypes', _mock_ctypes()) as mock_ctypes:

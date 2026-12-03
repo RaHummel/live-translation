@@ -61,8 +61,8 @@ hidden_imports = [
 
 # Data files to include
 datas = [
-    ('src/styles', 'styles'),  # Include themes and icons
-    ('src/web/static', 'web/static'),  # Listener web UI for the WebRTC output
+    ('src/gui/styles', 'gui/styles'),  # Include themes and icons
+    ('src/servers/webrtc/static', 'servers/webrtc/static'),  # Listener web UI for the WebRTC output
 ]
 
 # Binary files (shared libraries)

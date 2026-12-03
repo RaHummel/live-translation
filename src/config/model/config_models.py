@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
-from constants import WEB_UI_DEFAULT_PORT
+from constants import WEB_UI_DEFAULT_PORT, Provider
 
 
 @dataclass
@@ -87,6 +87,14 @@ class TranslatorSettings:
     aws_settings: Optional[AWSSettings] = field(default=None)
     google_settings: Optional[GoogleSettings] = field(default=None)
     segmentation: SegmentationSettings = field(default_factory=SegmentationSettings)
+
+    def provider_settings(self) -> AWSSettings | GoogleSettings | None:
+        """Settings of the selected translator provider (None if not configured / unknown provider)."""
+        if self.translator == Provider.AWS:
+            return self.aws_settings
+        if self.translator == Provider.GOOGLE:
+            return self.google_settings
+        return None
 
 
 @dataclass

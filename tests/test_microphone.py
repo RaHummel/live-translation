@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from config.model.config_models import InputSettings
-from sound_inputs.microphone import Microphone
+from inputs.microphone import Microphone
 
 
 class TestMicrophone(unittest.IsolatedAsyncioTestCase):
@@ -12,10 +12,10 @@ class TestMicrophone(unittest.IsolatedAsyncioTestCase):
             input_device='default', input_device_index=0, input_sample_rate=16000, input_channels=1
         )
         self.device_patcher = patch(
-            'sound_inputs.microphone.get_audio_device',
+            'inputs.microphone.get_audio_device',
             return_value={'index': 0, 'name': 'default_mic', 'max_input_channels': 2},
         )
-        self.stream_patcher = patch('sound_inputs.microphone.sounddevice.RawInputStream')
+        self.stream_patcher = patch('inputs.microphone.sounddevice.RawInputStream')
         self.mock_get_device = self.device_patcher.start()
         self.mock_stream_class = self.stream_patcher.start()
         self.addCleanup(self.device_patcher.stop)
@@ -95,7 +95,7 @@ class TestMicrophone(unittest.IsolatedAsyncioTestCase):
 
     def test_list_input_devices(self):
         expected = [{'name': 'mic1', 'index': 0, 'max_input_channels': 1}]
-        with patch('sound_inputs.microphone.list_audio_devices', return_value=expected):
+        with patch('inputs.microphone.list_audio_devices', return_value=expected):
             self.assertEqual(Microphone.list_input_devices(), expected)
 
     def test_rejects_more_channels_than_device_supports(self):

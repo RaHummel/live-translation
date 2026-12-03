@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from utils.mumble_certs import ensure_cert
+from servers.mumble.certs import ensure_cert
 
 
 class TestMumbleCerts(unittest.TestCase):

@@ -19,8 +19,6 @@ from config.model.config_models import (
 )
 from constants import (
     CHUNK_LEN,
-    GOOGLE_ENDPOINTING_SENSITIVITIES,
-    GOOGLE_STT_REGIONS,
     INPUT_CHANNELS,
     INPUT_SAMPLE_RATE,
     MAX_BACKLOG_S_RANGE,
@@ -32,7 +30,9 @@ from constants import (
     SEGMENT_WORDS_MIN_GAP,
     THEMES,
     WEB_UI_DEFAULT_PORT,
+    Provider,
 )
+from constants.cloud import GOOGLE_ENDPOINTING_SENSITIVITIES, GOOGLE_STT_REGIONS
 from utils.network import normalize_hostname
 
 LOGGER = logging.getLogger(__name__)
@@ -339,8 +339,12 @@ class ConfigManager:
         Returns:
             TranslatorSettings: The parsed translator settings.
         """
+        translator = raw.get('translator', Provider.AWS)
+        if translator not in set(Provider):
+            LOGGER.warning('Ignoring unknown translator %r.', translator)
+            translator = Provider.GOOGLE
         return TranslatorSettings(
-            translator=raw.get('translator', 'aws'),
+            translator=str(translator),
             aws_settings=ConfigManager._parse_aws_settings(raw.get('aws_settings', {})),
             google_settings=ConfigManager._parse_google_settings(raw.get('google_settings', {})),
             segmentation=ConfigManager._parse_segmentation_settings(raw.get('segmentation', {})),

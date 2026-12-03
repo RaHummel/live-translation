@@ -8,10 +8,10 @@ from PySide6.QtWidgets import QApplication
 
 from config.config_manager import ConfigManager
 from config.model.config_models import UserConfig
-from main_window import MainWindow
-from sound_inputs.microphone import Microphone
-from translation import Translation
-from translators.factory import create_outputs, create_translator
+from core.factory import create_outputs, create_translator
+from core.translation_runner import TranslationRunner
+from gui.main_window import MainWindow
+from inputs.microphone import Microphone
 
 
 def get_log_file_path() -> Path:
@@ -67,17 +67,10 @@ def run_cli_mode(arguments, usr_config: UserConfig):
     LOGGER = logging.getLogger(__name__)
     LOGGER.info('Starting Translation Service in CLI mode...')
 
-    translator_settings = usr_config.translator_settings
-
     # Override config with CLI arguments if provided
-    if arguments.source_lang:
-        provider_settings = (
-            translator_settings.aws_settings
-            if translator_settings.translator == 'aws'
-            else translator_settings.google_settings
-        )
-        if provider_settings is not None:
-            provider_settings.source_language = arguments.source_lang
+    provider_settings = usr_config.translator_settings.provider_settings()
+    if arguments.source_lang and provider_settings is not None:
+        provider_settings.source_language = arguments.source_lang
 
     translator, configured_languages = create_translator(usr_config)
 
@@ -90,7 +83,7 @@ def run_cli_mode(arguments, usr_config: UserConfig):
     sound_input = Microphone(usr_config.input_settings)
     target_language_mapping = create_outputs(usr_config, target_langs)
 
-    translation = Translation(translator, sound_input, target_language_mapping)
+    translation = TranslationRunner(translator, sound_input, target_language_mapping)
 
     try:
         translation.run()

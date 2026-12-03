@@ -48,7 +48,8 @@ url = "https://pypi.org/simple"
 line-length = 120
 exclude = [
     "lib",
-    "**/constants.py"
+    "src/constants/voices.py",
+    "src/constants/cloud.py",
 ]
 
 [tool.ruff.format]
@@ -105,9 +106,8 @@ junit_family = "xunit2"
 [tool.coverage.run]
 source = ["src"]
 omit = [
-    "src/gui_elements/*",
+    "src/gui/*",
     "src/main.py",
-    "src/main_window.py"
 ]
 
 [tool.coverage.report]

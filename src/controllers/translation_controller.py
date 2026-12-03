@@ -5,11 +5,11 @@ from typing import Optional
 from PySide6.QtCore import QObject, Signal
 
 from config.model.config_models import UserConfig
-from sound_inputs.microphone import Microphone
-from translation import Translation
-from translators.factory import create_outputs, create_translator
-from translators.translation_callbacks import TranslationCallbacks
-from web.transcript_hub import TranscriptHub
+from core.factory import create_outputs, create_translator
+from core.translation_callbacks import TranslationCallbacks
+from core.translation_runner import TranslationRunner
+from inputs.microphone import Microphone
+from servers.webrtc.transcript_hub import TranscriptHub
 
 LOGGER = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ class TranslationController(QObject):
             update_target_field=self._on_target_text,
         )
         self._translation_thread: Optional[threading.Thread] = None
-        self._translation: Optional[Translation] = None
+        self._translation: Optional[TranslationRunner] = None
         self._transcript_hub: Optional[TranscriptHub] = None
 
     def start_service(self, config: UserConfig, transcript_hub: Optional[TranscriptHub] = None):
@@ -59,7 +59,7 @@ class TranslationController(QObject):
             microphone = Microphone(config.input_settings)
             LOGGER.debug('Microphone input initialized.')
 
-            self._translation = Translation(translator, microphone, lang_to_output)
+            self._translation = TranslationRunner(translator, microphone, lang_to_output)
             self._translation_thread = threading.Thread(
                 target=self._translation.run, daemon=True, name='TranslationServiceThread'
             )

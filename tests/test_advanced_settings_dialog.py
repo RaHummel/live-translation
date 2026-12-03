@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QApplication, QDialogButtonBox
 
 from config.model.config_models import SegmentationSettings
 from constants import CHUNK_LEN, INPUT_CHANNELS, INPUT_SAMPLE_RATE, OUTPUT_SAMPLE_RATE
-from gui_elements.advanced_settings_dialog import AdvancedSettings, AdvancedSettingsDialog
+from gui.advanced_settings_dialog import AdvancedSettings, AdvancedSettingsDialog
 
 
 class TestAdvancedSettingsDialog(unittest.TestCase):

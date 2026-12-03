@@ -3,15 +3,15 @@ from unittest.mock import MagicMock, patch
 
 from pymumble_py3.constants import PYMUMBLE_CONN_STATE_CONNECTED, PYMUMBLE_CONN_STATE_NOT_CONNECTED
 
-from controllers.mumble_channel_manager import MumbleChannelManager
+from servers.mumble.channel_manager import MumbleChannelManager
 
 
 class TestMumbleChannelManager(unittest.TestCase):
     def setUp(self):
         self.manager = MumbleChannelManager(host='localhost', port=64738, password='secret')
 
-    @patch('controllers.mumble_channel_manager.ensure_cert')
-    @patch('controllers.mumble_channel_manager.Mumble')
+    @patch('servers.mumble.channel_manager.ensure_cert')
+    @patch('servers.mumble.channel_manager.Mumble')
     def test_connect_success(self, mock_mumble_cls, mock_ensure_cert):
         mock_ensure_cert.return_value = ('cert.pem', 'key.pem')
         mock_mumble = MagicMock()
@@ -24,8 +24,8 @@ class TestMumbleChannelManager(unittest.TestCase):
         mock_mumble.start.assert_called_once()
         mock_mumble.is_ready.assert_called_once()
 
-    @patch('controllers.mumble_channel_manager.ensure_cert')
-    @patch('controllers.mumble_channel_manager.Mumble')
+    @patch('servers.mumble.channel_manager.ensure_cert')
+    @patch('servers.mumble.channel_manager.Mumble')
     def test_connect_failure_not_connected(self, mock_mumble_cls, mock_ensure_cert):
         mock_ensure_cert.return_value = ('cert.pem', 'key.pem')
         mock_mumble = MagicMock()
@@ -36,8 +36,8 @@ class TestMumbleChannelManager(unittest.TestCase):
 
         self.assertFalse(result)
 
-    @patch('controllers.mumble_channel_manager.ensure_cert')
-    @patch('controllers.mumble_channel_manager.Mumble')
+    @patch('servers.mumble.channel_manager.ensure_cert')
+    @patch('servers.mumble.channel_manager.Mumble')
     def test_connect_handles_exception(self, mock_mumble_cls, mock_ensure_cert):
         mock_ensure_cert.side_effect = RuntimeError('boom')
 
@@ -114,7 +114,7 @@ class TestMumbleChannelManager(unittest.TestCase):
         mock_mumble.channels.__getitem__.return_value = root_channel
         self.manager._mumble = mock_mumble
 
-        with patch('controllers.mumble_channel_manager.time.sleep'):
+        with patch('servers.mumble.channel_manager.time.sleep'):
             self.manager._apply_root_acl()
 
         root_channel.request_acl.assert_called_once()

@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from constants import MEDIAMTX_BINARY
-from sound_outputs.mediamtx_installer import MediaMTXInstaller, platform_asset_suffix
+from servers.webrtc.installer import MediaMTXInstaller, platform_asset_suffix
 
 
 class TestPlatformAssetSuffix(unittest.TestCase):
@@ -72,7 +72,7 @@ class TestExtractBinary(unittest.TestCase):
 
 
 class TestInstallerRun(unittest.TestCase):
-    @patch('sound_outputs.mediamtx_installer.platform_asset_suffix', return_value=None)
+    @patch('servers.webrtc.installer.platform_asset_suffix', return_value=None)
     def test_unsupported_platform_emits_failure(self, _suffix):
         with tempfile.TemporaryDirectory() as tmp:
             installer = MediaMTXInstaller(Path(tmp))

@@ -157,6 +157,9 @@ sudo cp $(brew --prefix opus)/lib/libopus.* /usr/local/lib/
 See troubleshooting:  
 [docs/BuildTroubleshooting.md](docs/BuildTroubleshooting.md)
 
+For installation errors, see
+[docs/InstallationTroubleshooting.md](docs/InstallationTroubleshooting.md).
+
 ---
 
 ## 🛠 Building Standalone Installers

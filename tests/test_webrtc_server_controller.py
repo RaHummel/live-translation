@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from constants import MEDIAMTX_ICE_UDP_PORT, MEDIAMTX_RTSP_PORT, MEDIAMTX_WEBRTC_PORT
-from controllers.webrtc_server_controller import WebRTCServerController, build_mediamtx_config
+from servers.webrtc.server_controller import WebRTCServerController, build_mediamtx_config
 
 
 class TestBuildMediaMTXConfig(unittest.TestCase):
@@ -43,8 +43,8 @@ class TestWebRTCServerController(unittest.TestCase):
         self.assertIn('not found', self.errors[0])
         self.assertFalse(self.controller.is_running())
 
-    @patch('controllers.webrtc_server_controller.port_open', return_value=True)
-    @patch('controllers.webrtc_server_controller.find_mediamtx_binary')
+    @patch('servers.webrtc.server_controller.port_open', return_value=True)
+    @patch('servers.webrtc.server_controller.find_mediamtx_binary')
     def test_port_in_use_emits_error(self, mock_find, _port_open):
         mock_find.return_value = self.install_dir / 'mediamtx'
         self.controller.start(0)
@@ -57,7 +57,7 @@ class TestWebRTCServerController(unittest.TestCase):
         self.assertIn('10.0.0.2', path.read_text(encoding='utf-8'))
 
     @patch(
-        'controllers.webrtc_server_controller.display_name',
+        'servers.webrtc.server_controller.display_name',
         side_effect=lambda code: {'de-DE': 'German', 'en-US': 'English'}[code],
     )
     def test_set_channels_sorted_by_name(self, _display_name):

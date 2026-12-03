@@ -11,7 +11,8 @@ from PySide6.QtWidgets import QApplication, QDialog
 
 from config.config_manager import ConfigManager
 from config.model.config_models import SegmentationSettings
-from gui_elements.advanced_settings_dialog import AdvancedSettings
+from constants import OutputMethod
+from gui.advanced_settings_dialog import AdvancedSettings
 
 
 class TestMainWindowAdvancedSettings(unittest.TestCase):
@@ -26,15 +27,15 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
         config_dir_patch.start()
         self.addCleanup(config_dir_patch.stop)
         for target in (
-            'gui_elements.aws_widget.AWSWidget._check_aws_credentials',
-            'main_window.MainWindow._apply_theme',
+            'gui.aws_widget.AWSWidget._credentials_ok',
+            'gui.main_window.MainWindow._apply_theme',
         ):
             patcher = patch(target, return_value=None)
             patcher.start()
             self.addCleanup(patcher.stop)
 
     def _window(self, raw_config: dict):
-        from main_window import MainWindow
+        from gui.main_window import MainWindow
 
         manager = ConfigManager()
         manager.config = ConfigManager.create_user_config(raw_config)
@@ -73,7 +74,7 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
         window = self._window({})
         new_settings = AdvancedSettings(chunk_len=2048)
 
-        with patch('main_window.AdvancedSettingsDialog') as dialog_cls:
+        with patch('gui.main_window.AdvancedSettingsDialog') as dialog_cls:
             dialog_cls.DialogCode = QDialog.DialogCode
             dialog_cls.return_value.exec.return_value = QDialog.DialogCode.Accepted
             dialog_cls.return_value.get_settings.return_value = new_settings
@@ -112,7 +113,7 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
             )
         )
 
-        with patch('main_window.QFileDialog.getOpenFileName', return_value=(str(file_path), '')):
+        with patch('gui.main_window.QFileDialog.getOpenFileName', return_value=(str(file_path), '')):
             window.load_action.trigger()
 
         self.assertEqual(window.status_label.text(), 'Status: Config Loaded')
@@ -131,8 +132,8 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
         file_path.write_text('{broken')
 
         with (
-            patch('main_window.QFileDialog.getOpenFileName', return_value=(str(file_path), '')),
-            patch('main_window.QMessageBox.critical') as critical,
+            patch('gui.main_window.QFileDialog.getOpenFileName', return_value=(str(file_path), '')),
+            patch('gui.main_window.QMessageBox.critical') as critical,
         ):
             window.load_action.trigger()
 
@@ -151,3 +152,44 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
         set_channels.assert_called()
         self.assertEqual(set_channels.call_args[0][0], window._get_active_target_languages())
         self.assertEqual(lang in set_channels.call_args[0][0], checkbox.isChecked())
+
+    def test_changing_output_method_stops_both_embedded_servers(self):
+        methods = (OutputMethod.SPEAKER, OutputMethod.MUMBLE, OutputMethod.WEBRTC)
+        for old_method in methods:
+            for new_method in methods:
+                if old_method == new_method:
+                    continue
+                with self.subTest(old_method=old_method, new_method=new_method):
+                    window = self._window({'output_settings': {'output_method': old_method}})
+                    with (
+                        patch.object(window._mumble_server_controller, 'stop') as stop_mumble,
+                        patch.object(window._webrtc_server_controller, 'stop') as stop_webrtc,
+                    ):
+                        window.audio_tab_widget.output_method.setCurrentText(new_method)
+
+                    stop_mumble.assert_called_once_with()
+                    stop_webrtc.assert_called_once_with()
+
+    def test_unchanged_output_method_does_not_stop_servers(self):
+        window = self._window({'output_settings': {'output_method': OutputMethod.MUMBLE}})
+        with (
+            patch.object(window._mumble_server_controller, 'stop') as stop_mumble,
+            patch.object(window._webrtc_server_controller, 'stop') as stop_webrtc,
+        ):
+            window.audio_tab_widget.output_method.setCurrentText(OutputMethod.MUMBLE)
+
+        stop_mumble.assert_not_called()
+        stop_webrtc.assert_not_called()
+
+    def test_loading_different_output_method_stops_servers(self):
+        window = self._window({'output_settings': {'output_method': OutputMethod.MUMBLE}})
+        config = ConfigManager.create_user_config({'output_settings': {'output_method': OutputMethod.WEBRTC}})
+
+        with (
+            patch.object(window._mumble_server_controller, 'stop') as stop_mumble,
+            patch.object(window._webrtc_server_controller, 'stop') as stop_webrtc,
+        ):
+            window._populate_config_data(config)
+
+        stop_mumble.assert_called_once_with()
+        stop_webrtc.assert_called_once_with()

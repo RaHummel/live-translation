@@ -4,8 +4,8 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from web.transcript_hub import TranscriptHub
-from web.web_server import WebUIServer
+from servers.webrtc.transcript_hub import TranscriptHub
+from servers.webrtc.web_server import WebUIServer
 
 
 class TestTranscriptHub(unittest.TestCase):

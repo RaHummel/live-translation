@@ -7,7 +7,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtWidgets import QApplication
 
 from config.model.config_models import AWSSettings, GoogleSettings, TranslatorSettings
-from gui_elements.translator_widget import TranslatorWidget
+from gui.translator_widget import TranslatorWidget
 
 
 class TestTranslatorWidget(unittest.TestCase):
@@ -33,14 +33,14 @@ class TestTranslatorWidget(unittest.TestCase):
             ),
         )
 
-    @patch('gui_elements.aws_widget.AWSWidget._check_aws_credentials', return_value=None)
+    @patch('gui.aws_widget.AWSWidget._credentials_ok', return_value=False)
     def test_initializes_google_widget_for_google_provider(self, _mock_check_credentials):
         widget = TranslatorWidget(self._create_translator_settings('google'))
         self.addCleanup(widget.deleteLater)
 
         self.assertIs(widget.translator_stacked.currentWidget(), widget.google_tab_widget)
 
-    @patch('gui_elements.aws_widget.AWSWidget._check_aws_credentials', return_value=None)
+    @patch('gui.aws_widget.AWSWidget._credentials_ok', return_value=False)
     def test_update_settings_switches_to_google_widget(self, _mock_check_credentials):
         widget = TranslatorWidget(self._create_translator_settings('aws'))
         self.addCleanup(widget.deleteLater)
@@ -50,14 +50,14 @@ class TestTranslatorWidget(unittest.TestCase):
         self.assertEqual(widget.translator_select.currentText(), 'google')
         self.assertIs(widget.translator_stacked.currentWidget(), widget.google_tab_widget)
 
-    @patch('gui_elements.aws_widget.AWSWidget._check_aws_credentials', return_value=None)
+    @patch('gui.aws_widget.AWSWidget._credentials_ok', return_value=False)
     def test_google_widget_has_no_response_speed_selector(self, _mock_check_credentials):
         widget = TranslatorWidget(self._create_translator_settings('google'))
         self.addCleanup(widget.deleteLater)
 
         self.assertFalse(hasattr(widget.google_tab_widget, 'google_endpointing_select'))
 
-    @patch('gui_elements.aws_widget.AWSWidget._check_aws_credentials', return_value=None)
+    @patch('gui.aws_widget.AWSWidget._credentials_ok', return_value=False)
     def test_advanced_button_requests_advanced_settings(self, _mock_check_credentials):
         widget = TranslatorWidget(self._create_translator_settings('aws'))
         self.addCleanup(widget.deleteLater)
@@ -68,7 +68,7 @@ class TestTranslatorWidget(unittest.TestCase):
 
         self.assertEqual(requested, [True])
 
-    @patch('gui_elements.aws_widget.AWSWidget._check_aws_credentials', return_value=None)
+    @patch('gui.aws_widget.AWSWidget._credentials_ok', return_value=False)
     def test_emits_provider_changed_signal_on_switch(self, _mock_check_credentials):
         widget = TranslatorWidget(self._create_translator_settings('aws'))
         self.addCleanup(widget.deleteLater)
