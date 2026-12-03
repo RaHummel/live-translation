@@ -14,6 +14,15 @@ class AudioReadableStream(Protocol):
 
 
 class SoundInput(ABC):
+    def enable_live_audio(self) -> None:
+        """Enable bounded capture buffering for original audio, if supported."""
+        return None
+
+    @property
+    def audio_capture_time(self) -> float | None:
+        """Monotonic start time of the last yielded chunk, if available."""
+        return None
+
     @abstractmethod
     def get_audio_stream(self, shutdown_event: asyncio.Event) -> AsyncGenerator[bytes, None]:
         """Gets the audio stream from the input device.
@@ -41,6 +50,12 @@ class SoundOutput(ABC):
     @abstractmethod
     def stop_audio_stream(self) -> None:
         """Stops the audio stream and cleans up resources."""
+
+
+class LiveSoundOutput(SoundOutput):
+    @abstractmethod
+    async def play_live(self, pcm: bytes, max_buffer_s: float) -> None:
+        """Queue live PCM, keeping only recent audio within the remaining buffer budget."""
 
 
 class Translator(ABC):

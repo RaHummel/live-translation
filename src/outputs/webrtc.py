@@ -1,12 +1,13 @@
 import logging
 import threading
 import time
+from collections import deque
 
 import opuslib
 
 from config.model.config_models import OutputSettings
 from constants import MEDIAMTX_RTSP_PORT
-from core.interfaces import AudioReadableStream, SoundOutput
+from core.interfaces import AudioReadableStream, LiveSoundOutput
 from outputs.rtsp_publisher import OPUS_RTP_CLOCK_RATE, RtspOpusPublisher
 
 LOGGER = logging.getLogger(__name__)
@@ -18,7 +19,7 @@ _RECONNECT_INTERVAL_S = 2.0
 _MAX_LAG_S = 0.2
 
 
-class WebRTCOutput(SoundOutput):
+class WebRTCOutput(LiveSoundOutput):
     """Streams translated speech for one language as Opus/RTP to the local MediaMTX server.
 
     MediaMTX then makes the stream available to browsers via WebRTC (WHEP) under
@@ -51,6 +52,7 @@ class WebRTCOutput(SoundOutput):
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._timestamp = 0
+        self._live_chunks: deque[tuple[float, int]] = deque()
         LOGGER.debug('WebRTC output initialized for %s', language)
 
     @property
@@ -73,12 +75,15 @@ class WebRTCOutput(SoundOutput):
     def stop_audio_stream(self) -> None:
         """Stops the sender thread and tears down the RTSP session."""
         self._stop_event.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2)
-            self._thread = None
         self._publisher.close()
+        if self._thread is not None:
+            self._thread.join(timeout=6)
+            if self._thread.is_alive():
+                raise RuntimeError(f'WebRTC sender for {self._language} did not stop.')
+            self._thread = None
         with self._buffer_lock:
             self._buffer.clear()
+            self._live_chunks.clear()
 
     async def play(self, output_bytes: AudioReadableStream) -> None:
         """Queues 16 bit mono PCM for streaming. Returns immediately; pacing happens in the sender thread."""
@@ -97,13 +102,38 @@ class WebRTCOutput(SoundOutput):
         with self._buffer_lock:
             return len(self._buffer) / 2 / self._sample_rate
 
+    async def play_live(self, pcm: bytes, max_buffer_s: float) -> None:
+        if len(pcm) % 2:
+            raise ValueError('Original audio must contain complete 16-bit PCM samples.')
+        max_bytes = max(0, int(max_buffer_s * self._sample_rate) * 2)
+        with self._buffer_lock:
+            if pcm:
+                self._live_chunks.append((time.monotonic() + max_buffer_s, len(pcm)))
+            self._buffer.extend(pcm)
+            excess = len(self._buffer) - max_bytes
+            if excess > 0:
+                self._discard_buffer_bytes(excess)
+                LOGGER.warning('WebRTC original audio buffer exceeded the live budget; discarded old audio.')
+
+    def _discard_buffer_bytes(self, count: int) -> None:
+        del self._buffer[:count]
+        while self._live_chunks and count:
+            deadline, size = self._live_chunks.popleft()
+            if size > count:
+                self._live_chunks.appendleft((deadline + count / (2 * self._sample_rate), size - count))
+                break
+            count -= size
+
     def _next_frame(self) -> bytes | None:
         """Pop the next PCM frame from the buffer (zero padded), or None if no speech is queued."""
         with self._buffer_lock:
+            while self._live_chunks and time.monotonic() >= self._live_chunks[0][0]:
+                self._discard_buffer_bytes(self._live_chunks[0][1])
+                LOGGER.warning('Discarded stale WebRTC original audio before sending.')
             if not self._buffer:
                 return None
             frame = bytes(self._buffer[: self._frame_bytes])
-            del self._buffer[: self._frame_bytes]
+            self._discard_buffer_bytes(len(frame))
         if len(frame) < self._frame_bytes:
             frame += b'\x00' * (self._frame_bytes - len(frame))
         return frame
@@ -139,6 +169,8 @@ class WebRTCOutput(SoundOutput):
                     LOGGER.warning('WebRTC output for %s: reconnect failed: %s', self._language, e)
                     continue
 
+            if self._stop_event.is_set():
+                break
             try:
                 was_speaking = self._send_frame(was_speaking)
                 self._publisher.drain_incoming()
@@ -153,3 +185,4 @@ class WebRTCOutput(SoundOutput):
                 time.sleep(delay)
             elif delay < -_MAX_LAG_S:
                 next_tick = time.monotonic()
+        self._publisher.close()

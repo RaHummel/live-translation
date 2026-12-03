@@ -8,6 +8,7 @@ Both servers follow the same lifecycle:
 
 import logging
 import subprocess
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -19,6 +20,10 @@ LOGGER = logging.getLogger(__name__)
 _TERMINATE_TIMEOUT_S = 5
 
 
+class ProcessStartCancelled(RuntimeError):
+    pass
+
+
 class ProcessStartWorker(QObject):
     """Base worker (runs in a QThread) that launches a process and waits until it is ready.
 
@@ -27,10 +32,19 @@ class ProcessStartWorker(QObject):
 
     started = Signal()
     error = Signal(str)
+    cancelled = Signal()
 
     def __init__(self):
         super().__init__()
         self.process: subprocess.Popen | None = None
+        self._cancel_requested = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_requested.set()
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._cancel_requested.is_set()
 
     def run(self) -> None:  # pragma: no cover - abstract
         raise NotImplementedError
@@ -52,10 +66,15 @@ class ProcessStartWorker(QObject):
             RuntimeError: If the process exits early or doesn't become ready within *timeout_s*.
         """
         LOGGER.info('Starting %s: %s', name, args)
+        if self.is_cancelled:
+            raise ProcessStartCancelled()
         self.process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **popen_kwargs)
 
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
+            if self.is_cancelled:
+                self._kill()
+                raise ProcessStartCancelled()
             if self.process.poll() is not None:
                 raise RuntimeError(f'{name} exited unexpectedly (returncode={self.process.returncode}).{exit_hint}')
             if is_ready():
@@ -85,6 +104,7 @@ class ProcessServerController(QObject):
     server_stopped = Signal()
     server_error = Signal(str)
     status_changed = Signal(str)
+    shutdown_finished = Signal()
 
     #: Human-readable server name used in log and status messages.
     server_name = 'Server'
@@ -95,6 +115,10 @@ class ProcessServerController(QObject):
         self._process: subprocess.Popen | None = None
         self._start_thread: QThread | None = None
         self._start_worker: ProcessStartWorker | None = None
+        self._start_threads: set[QThread] = set()
+
+    def has_pending_start_threads(self) -> bool:
+        return bool(self._start_threads)
 
     def is_running(self) -> bool:
         """Returns True if the server process is alive."""
@@ -103,37 +127,69 @@ class ProcessServerController(QObject):
     def _is_starting(self) -> bool:
         return self._start_thread is not None
 
+    def _cancel_start(self) -> bool:
+        if self._start_worker is None:
+            return False
+        self._start_worker.cancel()
+        return True
+
     def _start_worker_thread(self, worker: ProcessStartWorker) -> None:
         """Runs *worker* in a new QThread and wires its result to ``_on_worker_started``/``_on_worker_error``."""
         thread = QThread(self)
         worker.moveToThread(thread)
         self._start_thread = thread
         self._start_worker = worker
+        self._start_threads.add(thread)
 
         thread.started.connect(worker.run)
-        worker.started.connect(self._on_worker_started)
-        worker.error.connect(self._on_worker_error)
         worker.started.connect(thread.quit)
         worker.error.connect(thread.quit)
+        worker.cancelled.connect(thread.quit)
+        worker.started.connect(self._on_worker_started)
+        worker.error.connect(self._on_worker_error)
+        worker.cancelled.connect(self._on_worker_cancelled)
+        thread.finished.connect(self._on_start_thread_finished)
         thread.finished.connect(thread.deleteLater)
         thread.start()
+
+    def _on_start_thread_finished(self) -> None:
+        thread = self.sender()
+        if isinstance(thread, QThread):
+            self._start_threads.discard(thread)
+        if not self._start_threads:
+            self.shutdown_finished.emit()
 
     def _on_worker_started(self) -> None:
         # Take over the Popen handle before the worker thread is cleaned up.
         if self._start_worker is not None:
+            if self._start_worker.is_cancelled:
+                self._start_worker._kill()
+                self._on_worker_cancelled()
+                return
             self._process = self._start_worker.process
         self._start_thread = None
         self._start_worker = None
         self.status_changed.emit(f'{self.server_name} running.')
-        self.server_started.emit()
         self._on_server_ready()
+        self.server_started.emit()
 
     def _on_worker_error(self, msg: str) -> None:
+        if self._start_worker is not None and self._start_worker.is_cancelled:
+            self._on_worker_cancelled()
+            return
         self._start_thread = None
         self._start_worker = None
         self._process = None
         self._on_start_failed()
         self._fail(msg)
+
+    def _on_worker_cancelled(self) -> None:
+        self._start_thread = None
+        self._start_worker = None
+        self._process = None
+        self._on_start_failed()
+        self.status_changed.emit(f'{self.server_name} stopped.')
+        self.server_stopped.emit()
 
     def _on_server_ready(self) -> None:
         """Hook: called after ``server_started`` has been emitted."""

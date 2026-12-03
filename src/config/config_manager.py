@@ -179,6 +179,10 @@ class ConfigManager:
         """
         raw_speaker = raw.get('speaker_settings', {})
         raw_mumble = raw.get('mumble_settings', {})
+        include_source_audio = raw.get('include_source_audio', True)
+        if not isinstance(include_source_audio, bool):
+            LOGGER.warning('Ignoring invalid original audio option %r.', include_source_audio)
+            include_source_audio = True
         speaker_channel_mapping = ConfigManager._parse_speaker_channel_mapping(
             raw_speaker.get('language_channel_mapping', {})
         )
@@ -199,6 +203,7 @@ class ConfigManager:
                 superuser_password=raw_mumble.get('superuser_password', None),
             ),
             webrtc_settings=ConfigManager._parse_webrtc_settings(raw.get('webrtc_settings', {})),
+            include_source_audio=include_source_audio,
         )
 
     @staticmethod

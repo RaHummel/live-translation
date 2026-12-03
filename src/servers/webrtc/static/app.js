@@ -84,7 +84,7 @@
     } else if (el.audio.paused && el.audio.srcObject) {
       el.audio.play().catch(() => setStatus('Tap "Listen" to resume audio', 'warn'));
     }
-    if (!state.events || state.events.readyState === EventSource.CLOSED) {
+    if (!isOriginalAudio(state.active) && (!state.events || state.events.readyState === EventSource.CLOSED)) {
       startText(state.active);
     }
     loadChannels();
@@ -107,7 +107,7 @@
   function renderChannels(channels) {
     state.channels = channels;
     const previous = el.channels.dataset.codes;
-    const codes = channels.map((c) => c.code).join(',');
+    const codes = JSON.stringify(channels);
     if (previous === codes) return;
     el.channels.dataset.codes = codes;
     el.channels.innerHTML = '';
@@ -232,7 +232,7 @@
       if (state.pc !== pc) return;
 
       if (res.status === 404) {
-        setStatus('Waiting for translation to start…', 'warn');
+        setStatus('Waiting for audio to start…', 'warn');
         scheduleRetry(code);
         return;
       }
@@ -248,6 +248,10 @@
   }
 
   // ---- text (SSE) -----------------------------------------------------------------
+
+  function isOriginalAudio(code) {
+    return state.channels.some((channel) => channel.code === code && channel.kind === 'original');
+  }
 
   function clearTranscript(hint) {
     el.transcript.innerHTML = '';
@@ -282,6 +286,10 @@
 
   function startText(code) {
     stopText();
+    if (isOriginalAudio(code)) {
+      clearTranscript('Original microphone audio - no transcript.');
+      return;
+    }
     clearTranscript('Waiting for translated text…');
     const events = new EventSource(`/events?lang=${encodeURIComponent(code)}`);
     events.onmessage = (event) => {

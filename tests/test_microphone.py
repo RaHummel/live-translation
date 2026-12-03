@@ -105,3 +105,28 @@ class TestMicrophone(unittest.IsolatedAsyncioTestCase):
 
     def test_uses_100ms_input_buffer_for_lower_latency(self):
         self.assertEqual(self.microphone._buffer_frames, 1600)
+
+    def test_live_capture_retains_latest_chunks_and_logs_overflow(self):
+        self.microphone.enable_live_audio()
+        with patch('inputs.microphone.time.monotonic', return_value=1):
+            for _ in range(5):
+                self.microphone._enqueue_live_audio(0.9, b'\x01\x00' * 1600)
+            with self.assertLogs('inputs.microphone', level='WARNING'):
+                self.microphone._enqueue_live_audio(0.9, b'\x02\x00' * 1600)
+        self.assertEqual(self.microphone._input_queue.qsize(), 5)
+        chunks = [self.microphone._input_queue.get_nowait() for _ in range(5)]
+        self.assertEqual(chunks[-1][1], b'\x02\x00' * 1600)
+
+    async def test_live_capture_rejects_stale_pcm_and_exposes_capture_time(self):
+        self.microphone.enable_live_audio()
+        self.microphone._input_queue.put_nowait((0.1, b'\x01\x00'))
+        self.microphone._input_queue.put_nowait((0.9, b'\x02\x00'))
+        stream = self.microphone.get_audio_stream(asyncio.Event())
+        with (
+            patch('inputs.microphone.time.monotonic', return_value=1),
+            self.assertLogs('inputs.microphone', level='WARNING'),
+        ):
+            self.assertEqual(await stream.__anext__(), b'\x02\x00')
+        self.assertEqual(self.microphone.audio_capture_time, 0.9)
+        await stream.aclose()
+        self.microphone.stop_audio_stream()

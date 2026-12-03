@@ -10,10 +10,11 @@ from PySide6.QtCore import QObject, Signal, SignalInstance
 from config.config_manager import ConfigManager
 from config.model.config_models import UserConfig, WebRTCSettings
 from constants import OutputMethod
+from core.factory import source_audio_enabled, validate_audio_config
 from servers.mumble.server_controller import MumbleServerController
 from servers.webrtc.server_controller import WebRTCServerController
 from servers.webrtc.transcript_hub import TranscriptHub
-from utils.language_names import display_name
+from utils.language_names import display_name, source_audio_name
 
 LOGGER = logging.getLogger(__name__)
 
@@ -26,10 +27,16 @@ def connect_once(
     error_signal: SignalInstance,
     on_success: Callable[[], None],
     on_error: Callable[[str], None],
-) -> None:
+) -> Callable[[], None]:
     """Connects one-shot handlers: whichever signal fires first disconnects both handlers again."""
 
+    connected = True
+
     def _disconnect() -> None:
+        nonlocal connected
+        if not connected:
+            return
+        connected = False
         success_signal.disconnect(_on_success)
         error_signal.disconnect(_on_error)
 
@@ -43,6 +50,7 @@ def connect_once(
 
     success_signal.connect(_on_success)
     error_signal.connect(_on_error)
+    return _disconnect
 
 
 class OutputServerCoordinator(QObject):
@@ -71,12 +79,38 @@ class OutputServerCoordinator(QObject):
         self._config_manager = config_manager
         self._mumble = mumble_controller
         self._webrtc = webrtc_controller
+        self._pending_connections: list[Callable[[], None]] = []
+
+    def _connect_once(
+        self,
+        success: SignalInstance,
+        error: SignalInstance,
+        on_success: Callable[[], None],
+        on_error: Callable[[str], None],
+    ) -> None:
+        self._pending_connections.append(connect_once(success, error, on_success, on_error))
+
+    def cancel_start(self) -> None:
+        for disconnect in self._pending_connections:
+            disconnect()
+        self._pending_connections.clear()
 
     def start_translation(
         self, config: UserConfig, target_languages: set[str], start_translation: StartTranslation
     ) -> None:
         """Prepares the output server required by *config* and then calls *start_translation*."""
         output = config.output_settings
+        validate_audio_config(config, target_languages)
+        if (
+            output.output_method == OutputMethod.MUMBLE
+            and not output.mumble_settings.use_custom_server
+            and not self._mumble.is_installed()
+        ):
+            self.warning.emit(
+                'Mumble Server Missing',
+                'The Mumble server is not installed yet. Please install it in the Audio tab first.',
+            )
+            return
         if (
             output.output_method == OutputMethod.MUMBLE
             and not output.mumble_settings.use_custom_server
@@ -93,12 +127,15 @@ class OutputServerCoordinator(QObject):
         password, first_init = self._superuser_password()
         self._mumble.start(password, first_init=first_init)
 
-    def start_webrtc_server(self, settings: WebRTCSettings, target_languages: set[str]) -> None:
+    def start_webrtc_server(
+        self, settings: WebRTCSettings, target_languages: set[str], source_language: str | None = None
+    ) -> None:
         """Starts MediaMTX + web UI (e.g. from the manual start button)."""
-        self._webrtc.set_channels(target_languages)
+        self._webrtc.set_channels(target_languages, source_language)
         self._webrtc.start(settings.web_port, settings.host_ip, settings.hostname)
 
     def stop_servers(self) -> None:
+        self.cancel_start()
         self._mumble.stop()
         self._webrtc.stop()
 
@@ -121,20 +158,26 @@ class OutputServerCoordinator(QObject):
                 }
                 start_translation(config, None)
 
-            connect_once(
+            self._connect_once(
                 self._mumble.channels_synced,
                 self._mumble.channels_sync_error,
                 on_synced,
                 lambda msg: self.error.emit('Mumble Channel Error', f'Could not create Mumble channels:\n{msg}'),
             )
             LOGGER.debug('Syncing Mumble channels: %s', target_languages)
-            self._mumble.sync_channels(target_languages)
+            provider = config.translator_settings.provider_settings()
+            source_channel = (
+                source_audio_name(provider.source_language)
+                if source_audio_enabled(config) and provider is not None
+                else None
+            )
+            self._mumble.sync_channels(target_languages, source_channel)
 
         if self._mumble.is_running():
             sync_channels_then_start()
             return
 
-        connect_once(
+        self._connect_once(
             self._mumble.server_started,
             self._mumble.server_error,
             sync_channels_then_start,
@@ -171,10 +214,16 @@ class OutputServerCoordinator(QObject):
             start_translation(config, self._webrtc.transcript_hub)
 
         if self._webrtc.is_running():
-            self._webrtc.set_channels(target_languages)
+            provider = config.translator_settings.provider_settings()
+            source_language = (
+                provider.source_language if source_audio_enabled(config) and provider is not None else None
+            )
+            self._webrtc.set_channels(target_languages, source_language)
             start()
             return
 
         # The error itself is reported by the generic server_error handler of the main window.
-        connect_once(self._webrtc.server_started, self._webrtc.server_error, start, lambda _msg: None)
-        self.start_webrtc_server(config.output_settings.webrtc_settings, target_languages)
+        self._connect_once(self._webrtc.server_started, self._webrtc.server_error, start, lambda _msg: None)
+        provider = config.translator_settings.provider_settings()
+        source_language = provider.source_language if source_audio_enabled(config) and provider is not None else None
+        self.start_webrtc_server(config.output_settings.webrtc_settings, target_languages, source_language)

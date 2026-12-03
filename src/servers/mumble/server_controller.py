@@ -11,7 +11,7 @@ from PySide6.QtCore import Signal
 from constants import MUMBLE_DEFAULT_PORT
 from servers.mumble.channel_manager import MumbleChannelManager
 from servers.mumble.paths import find_murmur_binary, resolve_murmur_dir
-from servers.process_server import ProcessServerController, ProcessStartWorker
+from servers.process_server import ProcessServerController, ProcessStartCancelled, ProcessStartWorker
 from utils.network import port_open
 
 LOGGER = logging.getLogger(__name__)
@@ -78,6 +78,8 @@ class _ServerStartWorker(ProcessStartWorker):
             )
             self.started.emit()
 
+        except ProcessStartCancelled:
+            self.cancelled.emit()
         except OSError as e:
             if e.errno == _EBADARCH:
                 message = (
@@ -144,6 +146,9 @@ class MumbleServerController(ProcessServerController):
         super().__init__(install_dir, parent)
         self._channel_manager: MumbleChannelManager | None = None
         self._superuser_password: str | None = None
+        self._channel_task_lock = threading.Lock()
+        self._needs_channel_cleanup = False
+        self._channel_generation = 0
 
     def is_installed(self) -> bool:
         """Returns True if a Mumble Server binary is available (own install dir or default location)."""
@@ -180,6 +185,9 @@ class MumbleServerController(ProcessServerController):
 
     def stop(self):
         """Stop the running Mumble Server process."""
+        self._channel_generation += 1
+        if self._cancel_start():
+            self.status_changed.emit('Stopping Mumble server…')
         if self._channel_manager is not None:
             self._channel_manager.disconnect()
             self._channel_manager = None
@@ -195,7 +203,7 @@ class MumbleServerController(ProcessServerController):
         LOGGER.info('Mumble Server stopped.')
         self.server_stopped.emit()
 
-    def sync_channels(self, target_languages: set[str]) -> None:
+    def sync_channels(self, target_languages: set[str], source_channel: str | None = None) -> None:
         """Create/remove language channels on the embedded server to match *target_languages*.
 
         Runs asynchronously (connect + sync happen entirely in a background
@@ -209,14 +217,24 @@ class MumbleServerController(ProcessServerController):
 
         self._run_channel_manager_task(
             'MumbleChannelSync',
-            action=lambda manager: manager.sync_channels(target_languages),
+            action=lambda manager: self._sync_channels(manager, target_languages, source_channel),
             track_for_cancellation=True,
             on_success=self.channels_synced.emit,
             on_error=self.channels_sync_error.emit,
         )
 
     def _on_server_ready(self):
+        self._needs_channel_cleanup = True
         self._clear_root_channels()
+
+    def _clear_channels_if_needed(self, manager: MumbleChannelManager) -> None:
+        if self._needs_channel_cleanup:
+            manager.remove_all_channels()
+            self._needs_channel_cleanup = False
+
+    def _sync_channels(self, manager: MumbleChannelManager, languages: set[str], source_channel: str | None) -> None:
+        self._clear_channels_if_needed(manager)
+        manager.sync_channels(languages, source_channel)
 
     def _clear_root_channels(self) -> None:
         """Wipe any leftover root-level language channels right when the
@@ -227,7 +245,7 @@ class MumbleServerController(ProcessServerController):
         """
         self._run_channel_manager_task(
             'MumbleClearChannels',
-            action=lambda manager: manager.remove_all_channels(),
+            action=self._clear_channels_if_needed,
         )
 
     def _run_channel_manager_task(
@@ -252,6 +270,7 @@ class MumbleServerController(ProcessServerController):
         early if the server is stopped while the task is still running.
         """
         password = self._superuser_password
+        generation = self._channel_generation
         if password is None:
             msg = f'{task_name}: no superuser password stored.'
             LOGGER.warning(msg)
@@ -259,24 +278,32 @@ class MumbleServerController(ProcessServerController):
                 on_error(msg)
             return
 
-        def _run():
+        def _execute():
+            if generation != self._channel_generation:
+                return
             manager = MumbleChannelManager(host='127.0.0.1', port=MUMBLE_DEFAULT_PORT, password=password)
             try:
                 if not manager.connect():
                     raise RuntimeError(f'{task_name}: could not connect channel manager.')
+                if generation != self._channel_generation:
+                    return
                 if track_for_cancellation:
                     self._channel_manager = manager
                 action(manager)
-                if on_success is not None:
+                if on_success is not None and generation == self._channel_generation:
                     on_success()
             except Exception as e:
                 LOGGER.error('%s: error: %s', task_name, e, exc_info=True)
-                if on_error is not None:
+                if on_error is not None and generation == self._channel_generation:
                     on_error(str(e))
             finally:
                 if track_for_cancellation and self._channel_manager is manager:
                     self._channel_manager = None
                 manager.disconnect()
+
+        def _run():
+            with self._channel_task_lock:
+                _execute()
 
         threading.Thread(target=_run, daemon=True, name=task_name).start()
 
@@ -292,9 +319,11 @@ class MumbleServerController(ProcessServerController):
                 '<br />Welcome to <b>Live Translation</b>!<br />'
                 'Join a language channel to listen to the live translation.<br />'
             )
+            # Murmur parses the ini with QSettings, which treats backslashes as escape
+            # characters, so Windows paths must use forward slashes.
             ini_path.write_text(
-                f'database={db_path}\n'
-                f'logfile={log_path}\n'
+                f'database="{db_path.as_posix()}"\n'
+                f'logfile="{log_path.as_posix()}"\n'
                 f'port={MUMBLE_DEFAULT_PORT}\n'
                 'allowping=true\n'
                 'registerName=Live Translation\n'

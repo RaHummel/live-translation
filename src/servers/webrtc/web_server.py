@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
 
-from constants import MEDIAMTX_WEBRTC_PORT
+from constants import MEDIAMTX_WEBRTC_PORT, SOURCE_AUDIO_CHANNEL
 from servers.webrtc.transcript_hub import TranscriptEntry, TranscriptHub
 
 LOGGER = logging.getLogger(__name__)
@@ -254,7 +254,10 @@ class WebUIServer:
     def set_channels(self, channels: list[tuple[str, str]]) -> None:
         """Set the available channels as (language_code, display_name) tuples."""
         with self._channels_lock:
-            self._channels = [{'code': code, 'name': name} for code, name in channels]
+            self._channels = [
+                {'code': code, 'name': name, **({'kind': 'original'} if code == SOURCE_AUDIO_CHANNEL else {})}
+                for code, name in channels
+            ]
 
     def get_channels(self) -> list[dict[str, str]]:
         with self._channels_lock:

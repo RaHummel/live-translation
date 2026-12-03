@@ -113,6 +113,9 @@ class TestMumbleServerController(unittest.TestCase):
             content = ini_path.read_text(encoding='utf-8')
             self.assertIn('port=64738', content)
             self.assertIn('database=', content)
+            for line in content.splitlines():
+                if line.startswith(('database=', 'logfile=')):
+                    self.assertNotIn('\\', line)
 
     def test_ensure_ini_does_not_overwrite_existing_file(self):
         import tempfile
@@ -137,6 +140,17 @@ class TestServerStartWorker(unittest.TestCase):
     def test_use_new_opts_true_for_new_version(self):
         self.assertTrue(_ServerStartWorker._use_new_opts((1, 6, 0)))
         self.assertTrue(_ServerStartWorker._use_new_opts((2, 0, 0)))
+
+    @patch.object(_ServerStartWorker, '_detect_murmur_version', return_value=(1, 6, 0))
+    @patch('servers.process_server.subprocess.Popen')
+    def test_cancel_before_launch_does_not_start_a_process(self, popen, _version):
+        self.worker.cancelled = MagicMock()
+        self.worker.cancel()
+        self.worker.run()
+        popen.assert_not_called()
+        self.worker.started.emit.assert_not_called()
+        self.worker.error.emit.assert_not_called()
+        self.worker.cancelled.emit.assert_called_once()
 
     def test_use_new_opts_false_for_old_version_or_unknown(self):
         self.assertFalse(_ServerStartWorker._use_new_opts((1, 3, 0)))

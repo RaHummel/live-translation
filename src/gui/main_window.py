@@ -23,6 +23,7 @@ from config.config_manager import ConfigManager
 from config.model.config_models import UserConfig
 from controllers.output_server_coordinator import OutputServerCoordinator
 from controllers.translation_controller import TranslationController
+from core.factory import validate_audio_config
 from gui.about_dialog import AboutDialog
 from gui.advanced_settings_dialog import AdvancedSettings, AdvancedSettingsDialog
 from gui.audio_widget import AudioWidget
@@ -65,6 +66,9 @@ class MainWindow(QMainWindow):
         self._output_servers = OutputServerCoordinator(
             config_manager, self._mumble_server_controller, self._webrtc_server_controller, self
         )
+        self._preparing_service = False
+        self._stop_servers_after_service = False
+        self._closing = False
 
         self._connect_signals()
 
@@ -73,6 +77,7 @@ class MainWindow(QMainWindow):
         self.translator_tab_widget.add_target_lang_signal(self._handle_target_language_changed)
         self.translator_tab_widget.add_provider_changed_signal(self._handle_provider_changed)
         self._sync_speaker_target_languages()
+        self._update_audio_mode()
 
         # Apply initial theme
         self._current_theme = self._config_manager.config.theme
@@ -89,7 +94,18 @@ class MainWindow(QMainWindow):
         self.start_button_signal.connect(self.advanced_settings_action.setEnabled)
         self.start_button_signal.connect(self.translator_tab_widget.advanced_settings_button.setEnabled)
         self.translator_tab_widget.advanced_settings_requested.connect(self.advanced_settings_action.trigger)
-        self.audio_tab_widget.output_method.currentTextChanged.connect(self._output_servers.stop_servers)
+        self.audio_tab_widget.output_method.currentTextChanged.connect(self._handle_output_method_changed)
+        self.audio_tab_widget.mumble_widget.custom_server_changed.connect(self._handle_source_audio_changed)
+        self.start_button_signal.connect(self._set_audio_settings_enabled)
+        self._controller.service_stopped.connect(self._handle_service_stopped)
+        self._controller.service_error.connect(self._handle_service_error)
+        self._mumble_server_controller.shutdown_finished.connect(self._close_when_ready)
+        self._webrtc_server_controller.shutdown_finished.connect(self._close_when_ready)
+        for widget in (
+            self.translator_tab_widget.aws_tab_widget,
+            self.translator_tab_widget.google_tab_widget,
+        ):
+            widget.source_lang_select.currentIndexChanged.connect(self._sync_speaker_target_languages)
 
         # Connect controller signals
         self._controller.status_message_signal.connect(self.status_message_signal.emit)
@@ -121,8 +137,9 @@ class MainWindow(QMainWindow):
         self.audio_tab_widget.mumble_widget.stop_server_requested.connect(self._mumble_server_controller.stop)
 
         # Problems while preparing the output server before the translation starts
-        self._output_servers.error.connect(lambda title, msg: QMessageBox.critical(self, title, msg))
-        self._output_servers.warning.connect(lambda title, msg: QMessageBox.warning(self, title, msg))
+        self._output_servers.error.connect(self._handle_output_server_error)
+        self._output_servers.warning.connect(self._handle_output_server_warning)
+        self._mumble_server_controller.server_error.connect(self._reset_preparation)
 
         # Connect WebRTCServerController signals
         webrtc_widget = self.audio_tab_widget.webrtc_widget
@@ -136,6 +153,7 @@ class MainWindow(QMainWindow):
             lambda msg: QMessageBox.critical(self, 'WebRTC Server Error', msg)
         )
         self._webrtc_server_controller.server_error.connect(lambda _msg: webrtc_widget.set_server_running(False))
+        self._webrtc_server_controller.server_error.connect(self._reset_preparation)
         webrtc_widget.start_server_requested.connect(self._handle_manual_webrtc_start)
         webrtc_widget.stop_server_requested.connect(self._webrtc_server_controller.stop)
 
@@ -264,6 +282,7 @@ class MainWindow(QMainWindow):
         dialog = AdvancedSettingsDialog(self._advanced_settings, self)
         if dialog.exec() == AdvancedSettingsDialog.DialogCode.Accepted:
             self._advanced_settings = dialog.get_settings()
+            self._sync_speaker_target_languages()
             self._statusBar.showMessage('Advanced settings applied. Save the configuration to keep them.', 5000)
             LOGGER.debug(f'Advanced settings updated: {self._advanced_settings}')
 
@@ -341,6 +360,7 @@ class MainWindow(QMainWindow):
                 output_sample_rate=advanced.output_sample_rate,
                 chunk_len=advanced.chunk_len,
                 mumble_superuser_password=self._config_manager.config.output_settings.mumble_settings.superuser_password,
+                include_source_audio=advanced.include_source_audio,
             )
             translator_settings = self.translator_tab_widget.get_settings(
                 segmentation=replace(advanced.segmentation),
@@ -365,8 +385,77 @@ class MainWindow(QMainWindow):
             languages = self._get_active_target_languages()
             self.audio_tab_widget.speaker_widget.set_target_languages(languages)
             # Keep the WebRTC web UI channel list in sync, also while the server is already running.
-            if hasattr(self, '_webrtc_server_controller'):
-                self._webrtc_server_controller.set_channels(languages)
+            if hasattr(self, '_webrtc_server_controller') and not self._controller.is_active():
+                self._webrtc_server_controller.set_channels(languages, self._original_source_language())
+            if hasattr(self, '_controller'):
+                self._update_audio_mode()
+
+    def _original_source_language(self) -> str | None:
+        audio = self.audio_tab_widget
+        if self._advanced_settings.include_source_audio and audio.source_audio_available():
+            return self.translator_tab_widget.active_provider_widget().source_language()
+        return None
+
+    def _update_audio_mode(self) -> None:
+        original_only = self._original_source_language() is not None and not self._get_active_target_languages()
+        self.start_action.setText('Start Original Audio' if original_only else 'Start Translation')
+        self.start_action.setStatusTip(
+            'Stream only the microphone without a cloud service.' if original_only else 'Start the translation service'
+        )
+
+    def _handle_source_audio_changed(self, *_args) -> None:
+        self._sync_speaker_target_languages()
+
+    def _set_audio_settings_enabled(self, enabled: bool) -> None:
+        self.audio_tab_widget.set_source_settings_locked(not enabled)
+        self.translator_tab_widget.translator_select.setEnabled(enabled)
+        self.translator_tab_widget.translator_stacked.setEnabled(enabled)
+        self.load_action.setEnabled(enabled)
+        self.audio_tab_widget.output_method.setEnabled(not self._preparing_service)
+
+    def _handle_output_method_changed(self, _method: str) -> None:
+        self._output_servers.cancel_start()
+        if self._controller.is_active():
+            self._stop_servers_after_service = True
+            self.audio_tab_widget.output_method.setEnabled(False)
+            self._controller.stop_service()
+            self.audio_tab_widget.output_method.setEnabled(False)
+        else:
+            self._output_servers.stop_servers()
+        self._sync_speaker_target_languages()
+
+    def _handle_service_stopped(self) -> None:
+        if self._stop_servers_after_service:
+            self._stop_servers_after_service = False
+            self._output_servers.stop_servers()
+        if self._closing:
+            self.close()
+
+    def _close_when_ready(self) -> None:
+        if self._closing and not self._controller.is_active():
+            self.close()
+
+    def _reset_preparation(self, *_args) -> None:
+        if self._preparing_service:
+            self._preparing_service = False
+            self._output_servers.cancel_start()
+            self.start_button_signal.emit(True)
+            self.stop_button_signal.emit(False)
+
+    def _handle_service_error(self, message: str) -> None:
+        QMessageBox.critical(self, 'Audio Service Error', message)
+
+    def _handle_output_server_error(self, title: str, message: str) -> None:
+        self._reset_preparation()
+        QMessageBox.critical(self, title, message)
+
+    def _handle_output_server_warning(self, title: str, message: str) -> None:
+        self._reset_preparation()
+        QMessageBox.warning(self, title, message)
+
+    def _start_audio_service(self, config: UserConfig, hub) -> None:
+        self._preparing_service = False
+        self._controller.start_service(config, transcript_hub=hub)
 
     def _get_active_target_languages(self) -> set[str]:
         """All currently checked target languages of the active translator provider."""
@@ -377,30 +466,58 @@ class MainWindow(QMainWindow):
         try:
             self.live_output_dashboard.clear_transcripts()
             current_config = self._collect_config_data()
+            validate_audio_config(current_config, self._get_active_target_languages())
+            self._preparing_service = True
+            self.start_button_signal.emit(False)
+            self.stop_button_signal.emit(True)
             self._output_servers.start_translation(
                 current_config,
                 self._get_active_target_languages(),
-                lambda config, hub: self._controller.start_service(config, transcript_hub=hub),
+                self._start_audio_service,
             )
         except Exception as e:
+            self._reset_preparation()
             QMessageBox.warning(self, 'Validation Error', str(e))
 
     def _handle_manual_webrtc_start(self):
         """Handles manual server start from the WebRTC widget button."""
+        if self._original_source_language() is not None:
+            try:
+                validate_audio_config(self._collect_config_data(), self._get_active_target_languages())
+            except ValueError as error:
+                QMessageBox.warning(self, 'Audio Settings', str(error))
+                return
         self._output_servers.start_webrtc_server(
-            self.audio_tab_widget.webrtc_widget.get_settings(), self._get_active_target_languages()
+            self.audio_tab_widget.webrtc_widget.get_settings(),
+            self._get_active_target_languages(),
+            self._original_source_language(),
         )
 
     def _handle_stop_button(self):
         """Delegates service stop to the controller."""
-        self._controller.stop_service()
+        if self._preparing_service:
+            self._reset_preparation()
+            self._output_servers.stop_servers()
+        else:
+            self._controller.stop_service()
 
     def closeEvent(self, event):
         """Handles graceful shutdown when the main window is closed."""
         LOGGER.info('Application closing. Initiating graceful shutdown.')
         self.stop_action.setEnabled(False)
-        self._controller.stop_service()
+        if self._controller.is_active():
+            self._closing = True
+            event.ignore()
+            self._controller.stop_service()
+            return
         self._output_servers.stop_servers()
+        if (
+            self._mumble_server_controller.has_pending_start_threads()
+            or self._webrtc_server_controller.has_pending_start_threads()
+        ):
+            self._closing = True
+            event.ignore()
+            return
         event.accept()
 
     def _toggle_theme(self):

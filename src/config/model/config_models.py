@@ -45,6 +45,7 @@ class OutputSettings:
     speaker_settings: SpeakerSettings
     mumble_settings: MumbleSettings
     webrtc_settings: WebRTCSettings = field(default_factory=WebRTCSettings)
+    include_source_audio: bool = True
 
 
 @dataclass

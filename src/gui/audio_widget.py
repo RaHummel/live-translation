@@ -44,9 +44,13 @@ class AudioWidget(QWidget):
         )
 
     def get_output_settings(
-        self, output_sample_rate: int, chunk_len: int, mumble_superuser_password: str | None
+        self,
+        output_sample_rate: int,
+        chunk_len: int,
+        mumble_superuser_password: str | None,
+        include_source_audio: bool,
     ) -> OutputSettings:
-        """Collects the output settings; sample rate and chunk length come from the advanced settings."""
+        """Collects output settings, with audio options supplied by the advanced settings."""
         return OutputSettings(
             output_method=self.output_method.currentText(),
             output_sample_rate=output_sample_rate,
@@ -54,6 +58,7 @@ class AudioWidget(QWidget):
             speaker_settings=self.speaker_widget.get_settings(),
             mumble_settings=self.mumble_widget.get_settings(mumble_superuser_password),
             webrtc_settings=self.webrtc_widget.get_settings(),
+            include_source_audio=include_source_audio,
         )
 
     @staticmethod
@@ -130,3 +135,14 @@ class AudioWidget(QWidget):
         else:
             LOGGER.error(f'Unknown output method selected: {text}. Defaulting to speaker widget.')
             self.output_stacked.setCurrentWidget(self.speaker_widget)
+
+    def set_source_settings_locked(self, locked: bool) -> None:
+        self.input_device.setEnabled(not locked)
+        self.mumble_widget.setEnabled(not locked)
+        self.webrtc_widget.setEnabled(not locked)
+
+    def source_audio_available(self) -> bool:
+        method = self.output_method.currentText()
+        return method == OutputMethod.WEBRTC or (
+            method == OutputMethod.MUMBLE and not self.mumble_widget.use_custom_server
+        )

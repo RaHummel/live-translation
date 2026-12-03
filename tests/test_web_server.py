@@ -128,6 +128,19 @@ class TestWebUIServer(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(json.loads(data)[0], {'code': 'de-DE', 'name': 'German'})
 
+    def test_original_audio_channel_api_and_whep(self):
+        self.server.set_channels([('original', 'Original audio - German')])
+        response, data = self._request('GET', '/api/channels')
+        self.assertEqual(response.status, 200)
+        self.assertEqual(
+            json.loads(data), [{'code': 'original', 'name': 'Original audio - German', 'kind': 'original'}]
+        )
+        response, _ = self._request(
+            'POST', '/whep/original', body=b'v=0\r\noffer', headers={'Content-Type': 'application/sdp'}
+        )
+        self.assertEqual(response.status, 201)
+        self.assertEqual(_FakeWhepHandler.received[-1][1], '/original/whep')
+
     def test_whep_offer_is_proxied_and_location_rewritten(self):
         response, data = self._request(
             'POST', '/whep/de-DE', body=b'v=0\r\noffer', headers={'Content-Type': 'application/sdp'}

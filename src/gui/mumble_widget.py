@@ -37,6 +37,7 @@ LOGGER = logging.getLogger(__name__)
 class MumbleWidget(QWidget):
     start_server_requested = Signal()
     stop_server_requested = Signal()
+    custom_server_changed = Signal(bool)
 
     def __init__(self, mumble_settings: MumbleSettings, parent=None):
         super().__init__(parent)
@@ -127,6 +128,7 @@ class MumbleWidget(QWidget):
         embedded_layout = QVBoxLayout(embedded_group)
 
         self._custom_server_checkbox = QCheckBox('Use custom Mumble server')
+        self._custom_server_checkbox.toggled.connect(self.custom_server_changed.emit)
         self._custom_server_checkbox.setToolTip('Connect to an existing Mumble server instead of the local one.')
         self._custom_server_checkbox.setStatusTip('When enabled, manually configure IP, port and channel mappings.')
         self._install_btn = QPushButton()

@@ -42,6 +42,7 @@ class AdvancedSettings:
     output_sample_rate: int = OUTPUT_SAMPLE_RATE
     chunk_len: int = CHUNK_LEN
     segmentation: SegmentationSettings = field(default_factory=SegmentationSettings)
+    include_source_audio: bool = True
 
     @classmethod
     def from_config(cls, config: UserConfig) -> 'AdvancedSettings':
@@ -51,6 +52,7 @@ class AdvancedSettings:
             output_sample_rate=config.output_settings.output_sample_rate,
             chunk_len=config.output_settings.chunk_len,
             segmentation=replace(config.translator_settings.segmentation),
+            include_source_audio=config.output_settings.include_source_audio,
         )
 
 
@@ -70,6 +72,7 @@ class AdvancedSettingsDialog(QDialog):
             input_channels=self.input_channels.value(),
             output_sample_rate=int(self.output_sample_rate.currentData()),
             chunk_len=self.chunk_len.value(),
+            include_source_audio=self.include_source_audio.isChecked(),
             segmentation=SegmentationSettings(
                 use_interim_segmentation=self.use_interim_segmentation.isChecked(),
                 min_segment_words=self.min_segment_words.value(),
@@ -88,6 +91,7 @@ class AdvancedSettingsDialog(QDialog):
             index = self.output_sample_rate.count() - 1
         self.output_sample_rate.setCurrentIndex(index)
         self.chunk_len.setValue(settings.chunk_len)
+        self.include_source_audio.setChecked(settings.include_source_audio)
 
         segmentation = settings.segmentation
         self.use_interim_segmentation.setChecked(segmentation.use_interim_segmentation)
@@ -151,6 +155,14 @@ class AdvancedSettingsDialog(QDialog):
             'Audio output buffer size in frames. Smaller values reduce latency but increase processing overhead.'
         )
         layout.addRow('Audio Buffer Length (frames):', self.chunk_len)
+        self.include_source_audio = QCheckBox('Include original microphone audio')
+        self.include_source_audio.setToolTip(
+            'Adds an audio-only channel for embedded Mumble and WebRTC. With no target languages selected, '
+            'only the microphone is streamed without a cloud service. Requires mono input; '
+            'Mumble uses the bundled library sample rate (default 16000 Hz). '
+            'Inactive for speaker output and custom Mumble servers.'
+        )
+        layout.addRow(self.include_source_audio)
         return group
 
     def _build_segmentation_group(self) -> QGroupBox:

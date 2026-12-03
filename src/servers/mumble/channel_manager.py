@@ -91,14 +91,14 @@ class MumbleChannelManager:
     def _is_connected(self) -> bool:
         return self._mumble is not None and self._mumble.connected == PYMUMBLE_CONN_STATE_CONNECTED
 
-    def sync_channels(self, target_languages: set[str]) -> None:
+    def sync_channels(self, target_languages: set[str], source_channel: str | None = None) -> None:
         """Create/remove root-level language channels to match *target_languages*."""
         if not self._is_connected:
             LOGGER.warning('MumbleChannelManager: not connected, skipping sync.')
             return
 
         with self._lock:
-            self._sync(target_languages)
+            self._sync(target_languages, source_channel)
 
     def remove_all_channels(self) -> None:
         """Remove every existing direct child channel of the root channel.
@@ -140,20 +140,24 @@ class MumbleChannelManager:
             LOGGER.warning('MumbleChannelManager: could not list root channels: %s', e)
         return result
 
-    def _remove_channel(self, name: str, channel_id: int) -> None:
+    def _remove_channel(self, name: str, channel_id: int) -> bool:
         """Remove a single channel by id, logging (but not raising) on failure."""
         if self._mumble is None:
-            return
+            return False
         try:
             self._mumble.channels.remove_channel(channel_id)
             LOGGER.debug('MumbleChannelManager: removed channel "%s".', name)
+            return True
         except Exception as e:
             LOGGER.warning('MumbleChannelManager: could not remove channel "%s": %s', name, e)
+            return False
 
-    def _sync(self, target_languages: set[str]) -> None:
+    def _sync(self, target_languages: set[str], source_channel: str | None = None) -> None:
         if self._mumble is None:
             return
         target_names = {display_name(lang) for lang in target_languages}
+        if source_channel is not None:
+            target_names.add(source_channel)
 
         existing = self._existing_root_channels()
         existing_names = set(existing.keys())
@@ -162,15 +166,18 @@ class MumbleChannelManager:
         to_remove = existing_names - target_names
 
         for name in to_remove:
-            self._remove_channel(name, existing[name])
+            if not self._remove_channel(name, existing[name]):
+                raise RuntimeError(f'Could not remove Mumble channel "{name}".')
 
         for name in to_create:
             try:
                 self._mumble.channels.new_channel(0, name, temporary=False)
-                self._wait_for_channel(name)
+                if not self._wait_for_channel(name):
+                    raise RuntimeError(f'Mumble channel "{name}" did not become available.')
                 LOGGER.debug('MumbleChannelManager: created channel "%s".', name)
             except Exception as e:
                 LOGGER.warning('MumbleChannelManager: could not create "%s": %s', name, e, exc_info=True)
+                raise
 
     def _wait_for_channel(self, name: str, timeout: float = 3.0) -> bool:
         """Poll until the channel appears in the channels dict or timeout expires."""

@@ -5,12 +5,12 @@ from pymumble_py3.constants import PYMUMBLE_CONN_STATE_CONNECTED
 
 from config.model.config_models import OutputSettings
 from constants import MUMBLE_TRANSLATOR_TOKEN, MUMBLE_TRANSLATOR_USERNAME_SUFFIX
-from core.interfaces import AudioReadableStream, SoundOutput
+from core.interfaces import AudioReadableStream, LiveSoundOutput
 
 LOGGER = logging.getLogger(__name__)
 
 
-class MumbleClient(SoundOutput):
+class MumbleClient(LiveSoundOutput):
     username_postfix = MUMBLE_TRANSLATOR_USERNAME_SUFFIX
 
     def __init__(self, output_settings: OutputSettings, language: str):
@@ -25,6 +25,7 @@ class MumbleClient(SoundOutput):
         self._channel_name = self._output_settings.mumble_settings.language_channel_mapping[language]
 
         self._username = language + '_' + MumbleClient.username_postfix
+        self._stopped = False
 
         self._mumble = Mumble(
             host=self._output_settings.mumble_settings.ip_address,
@@ -47,10 +48,7 @@ class MumbleClient(SoundOutput):
 
         if self._mumble.connected != PYMUMBLE_CONN_STATE_CONNECTED:
             LOGGER.error('Failed to connect to Mumble server')
-            try:
-                self._mumble.stop()
-            except AttributeError:
-                LOGGER.debug('Mumble stop() raised AttributeError (control_socket=None), ignoring.')
+            self.stop_audio_stream()
             raise ConnectionError(
                 """Could not connect to Mumble server at {self._output_settings.mumble_settings.ip_address}:
                 {self._output_settings.mumble_settings.port}. Please check your configuration and ensure 
@@ -63,7 +61,15 @@ class MumbleClient(SoundOutput):
 
     def stop_audio_stream(self):
         """Disconnects from the Mumble server"""
-        self._mumble.stop()
+        if self._stopped:
+            return
+        try:
+            self._mumble.stop()
+        except AttributeError:
+            if self._mumble.control_socket is not None:
+                raise
+            LOGGER.debug('Mumble connection has no control socket to close.')
+        self._stopped = True
 
     async def play(self, output_bytes: AudioReadableStream):
         """Streams in-memory audio data from output_bytes to a Mumble server.
@@ -86,6 +92,21 @@ class MumbleClient(SoundOutput):
             LOGGER.error(f'Error during Mumble playback: {e}', exc_info=True)
         finally:
             LOGGER.debug('Streaming completed.')
+
+    async def play_live(self, pcm: bytes, max_buffer_s: float) -> None:
+        from pymumble_py3.constants import PYMUMBLE_SAMPLERATE
+
+        sender = self._mumble.sound_output
+        if sender is None or self._mumble.connected != PYMUMBLE_CONN_STATE_CONNECTED:
+            raise ConnectionError('Mumble original audio connection is not ready.')
+        max_bytes = int(max_buffer_s * PYMUMBLE_SAMPLERATE) * 2
+        if max_bytes <= 0:
+            LOGGER.warning('Dropping stale Mumble original audio.')
+            return
+        if sender.get_buffer_size() + len(pcm) / (2 * PYMUMBLE_SAMPLERATE) > max_buffer_s:
+            sender.clear_buffer()
+            LOGGER.warning('Mumble original audio buffer exceeded the live budget; discarded old audio.')
+        sender.add_sound(pcm[-max_bytes:])
 
     def _move_to_channel(self):
         """Moves to the specified channel."""

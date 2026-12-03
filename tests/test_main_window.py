@@ -2,12 +2,13 @@ import json
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QCheckBox, QDialog
 
 from config.config_manager import ConfigManager
 from config.model.config_models import SegmentationSettings
@@ -58,6 +59,7 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
             input_channels=2,
             output_sample_rate=8000,
             chunk_len=512,
+            include_source_audio=False,
             segmentation=SegmentationSettings(min_segment_words=6, max_segment_words=18),
         )
 
@@ -67,6 +69,7 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
         self.assertEqual(config.input_settings.input_channels, 2)
         self.assertEqual(config.output_settings.output_sample_rate, 8000)
         self.assertEqual(config.output_settings.chunk_len, 512)
+        self.assertFalse(config.output_settings.include_source_audio)
         self.assertEqual(config.translator_settings.segmentation.min_segment_words, 6)
         self.assertEqual(config.translator_settings.segmentation.max_segment_words, 18)
 
@@ -193,3 +196,96 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
 
         stop_mumble.assert_called_once_with()
         stop_webrtc.assert_called_once_with()
+
+    def test_original_audio_setting_roundtrips_and_is_inactive_for_speaker(self):
+        window = self._window({'output_settings': {'output_method': 'webrtc', 'include_source_audio': True}})
+        self.assertTrue(window._advanced_settings.include_source_audio)
+        self.assertFalse(
+            any(
+                checkbox.text() == 'Include original microphone audio'
+                for checkbox in window.audio_tab_widget.findChildren(QCheckBox)
+            )
+        )
+        self.assertTrue(window._collect_config_data().output_settings.include_source_audio)
+        window.audio_tab_widget.output_method.setCurrentText('speaker')
+        self.assertIsNone(window._original_source_language())
+        self.assertTrue(window._advanced_settings.include_source_audio)
+
+    def test_original_only_mode_has_its_own_start_label(self):
+        window = self._window(
+            {
+                'output_settings': {'output_method': 'webrtc', 'include_source_audio': True},
+                'translator_settings': {'translator': 'aws', 'aws_settings': {'target_languages': {}}},
+            }
+        )
+        self.assertEqual(window.start_action.text(), 'Start Original Audio')
+        disabled_settings = replace(window._advanced_settings, include_source_audio=False)
+        with patch('gui.main_window.AdvancedSettingsDialog') as dialog_cls:
+            dialog_cls.DialogCode = QDialog.DialogCode
+            dialog_cls.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            dialog_cls.return_value.get_settings.return_value = disabled_settings
+            window.advanced_settings_action.trigger()
+        self.assertEqual(window.start_action.text(), 'Start Translation')
+        self.assertFalse(window._collect_config_data().output_settings.include_source_audio)
+        self.assertNotIn('original', [code for code, _name in window._webrtc_server_controller._channels])
+
+    def test_cancelled_advanced_settings_keeps_original_audio_enabled(self):
+        window = self._window({'output_settings': {'output_method': 'webrtc'}})
+        with patch('gui.main_window.AdvancedSettingsDialog') as dialog_cls:
+            dialog_cls.DialogCode = QDialog.DialogCode
+            dialog_cls.return_value.exec.return_value = QDialog.DialogCode.Rejected
+            window.advanced_settings_action.trigger()
+            dialog_cls.return_value.get_settings.assert_not_called()
+        self.assertTrue(window._advanced_settings.include_source_audio)
+        self.assertTrue(window._collect_config_data().output_settings.include_source_audio)
+
+    def test_loading_disabled_original_audio_updates_advanced_settings(self):
+        window = self._window({'output_settings': {'output_method': 'webrtc'}})
+        config = ConfigManager.create_user_config(
+            {'output_settings': {'output_method': 'webrtc', 'include_source_audio': False}}
+        )
+        window._populate_config_data(config)
+        self.assertFalse(window._advanced_settings.include_source_audio)
+        self.assertIsNone(window._original_source_language())
+        self.assertFalse(window._collect_config_data().output_settings.include_source_audio)
+
+    def test_source_and_language_settings_locked_until_stop(self):
+        window = self._window({'output_settings': {'output_method': 'webrtc'}})
+        window.start_button_signal.emit(False)
+        self.assertFalse(window.advanced_settings_action.isEnabled())
+        self.assertFalse(window.audio_tab_widget.input_device.isEnabled())
+        self.assertFalse(window.translator_tab_widget.translator_select.isEnabled())
+        self.assertFalse(window.translator_tab_widget.translator_stacked.isEnabled())
+        self.assertFalse(window.load_action.isEnabled())
+        window.start_button_signal.emit(True)
+        self.assertTrue(window.advanced_settings_action.isEnabled())
+        self.assertTrue(window.translator_tab_widget.translator_stacked.isEnabled())
+
+    def test_output_switch_stops_audio_before_servers(self):
+        window = self._window({'output_settings': {'output_method': 'webrtc'}})
+        with (
+            patch.object(window._controller, 'is_active', return_value=True),
+            patch.object(window._controller, 'stop_service') as stop_audio,
+            patch.object(window._output_servers, 'stop_servers') as stop_servers,
+        ):
+            window.audio_tab_widget.output_method.setCurrentText('mumble')
+            stop_audio.assert_called_once()
+            stop_servers.assert_not_called()
+            window._controller.service_stopped.emit()
+            stop_servers.assert_called_once()
+
+    def test_close_waits_for_audio_cleanup(self):
+        window = self._window({'output_settings': {'output_method': 'webrtc'}})
+        from unittest.mock import MagicMock
+
+        event = MagicMock()
+        with (
+            patch.object(window._controller, 'is_active', return_value=True),
+            patch.object(window._controller, 'stop_service') as stop_audio,
+            patch.object(window._output_servers, 'stop_servers') as stop_servers,
+        ):
+            window.closeEvent(event)
+            event.ignore.assert_called_once()
+            event.accept.assert_not_called()
+            stop_audio.assert_called_once()
+            stop_servers.assert_not_called()

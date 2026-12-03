@@ -3,12 +3,12 @@ import subprocess
 from collections.abc import Iterable
 from pathlib import Path
 
-from constants import MEDIAMTX_ICE_UDP_PORT, MEDIAMTX_RTSP_PORT, MEDIAMTX_WEBRTC_PORT
-from servers.process_server import ProcessServerController, ProcessStartWorker
+from constants import MEDIAMTX_ICE_UDP_PORT, MEDIAMTX_RTSP_PORT, MEDIAMTX_WEBRTC_PORT, SOURCE_AUDIO_CHANNEL
+from servers.process_server import ProcessServerController, ProcessStartCancelled, ProcessStartWorker
 from servers.webrtc.paths import find_mediamtx_binary
 from servers.webrtc.transcript_hub import TranscriptHub
 from servers.webrtc.web_server import WebUIServer
-from utils.language_names import display_name
+from utils.language_names import display_name, source_audio_name
 from utils.network import build_web_url, get_local_ip, normalize_hostname, port_open
 
 LOGGER = logging.getLogger(__name__)
@@ -75,6 +75,8 @@ class _MediaMTXStartWorker(ProcessStartWorker):
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
             self.started.emit()
+        except ProcessStartCancelled:
+            self.cancelled.emit()
         except Exception as e:
             LOGGER.error('Failed to start MediaMTX: %s', e, exc_info=True)
             self.error.emit(str(e))
@@ -121,9 +123,11 @@ class WebRTCServerController(ProcessServerController):
     def is_running(self) -> bool:
         return super().is_running() and self._web_server is not None and self._web_server.is_running()
 
-    def set_channels(self, languages: Iterable[str]) -> None:
+    def set_channels(self, languages: Iterable[str], source_language: str | None = None) -> None:
         """Set the language channels offered in the web UI."""
         self._channels = sorted(((lang, display_name(lang)) for lang in languages), key=lambda c: c[1].lower())
+        if source_language is not None:
+            self._channels.append((SOURCE_AUDIO_CHANNEL, source_audio_name(source_language)))
         if self._web_server is not None:
             self._web_server.set_channels(self._channels)
 
@@ -168,8 +172,9 @@ class WebRTCServerController(ProcessServerController):
 
     def stop(self) -> None:
         """Stop MediaMTX and the web UI server."""
+        was_starting = self._cancel_start()
         was_running = self._process is not None or self._web_server is not None
-        if not was_running:
+        if not was_running and not was_starting:
             LOGGER.debug('WebRTC server not running, nothing to stop.')
             return
 

@@ -1,11 +1,13 @@
 import asyncio
 import logging
+import time
 from asyncio import AbstractEventLoop, Event
 from typing import AsyncGenerator, List, Mapping, Optional
 
 import sounddevice
 
 from config.model.config_models import InputSettings
+from constants import SOURCE_AUDIO_MAX_BUFFER_S
 from core.interfaces import SoundInput
 from utils.audio_devices import get_audio_device, list_audio_devices
 
@@ -22,7 +24,9 @@ class Microphone(SoundInput):
         self._input_settings = input_settings
         self._audio_stream: Optional[sounddevice.RawInputStream] = None
         self._loop: Optional[AbstractEventLoop] = None
-        self._input_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=100)
+        self._input_queue: asyncio.Queue[bytes | tuple[float, bytes]] = asyncio.Queue(maxsize=100)
+        self._live_audio = False
+        self._capture_time: float | None = None
 
         self._input_device_info = self._get_input_device(self._input_settings.input_device_index)
         if self._input_settings.input_channels > self._input_device_info['max_input_channels']:
@@ -56,7 +60,15 @@ class Microphone(SoundInput):
         try:
             while not shutdown_event.is_set():
                 indata = await self._input_queue.get()
-                yield indata
+                if isinstance(indata, tuple):
+                    captured_at, data = indata
+                    if time.monotonic() - captured_at >= SOURCE_AUDIO_MAX_BUFFER_S:
+                        LOGGER.warning('Dropping stale microphone audio from the live capture queue.')
+                        continue
+                    self._capture_time = captured_at
+                    yield data
+                else:
+                    yield indata
         except asyncio.CancelledError:
             LOGGER.debug('Audio stream cancelled.')
 
@@ -82,7 +94,29 @@ class Microphone(SoundInput):
         if self._loop is None:
             return
 
-        self._loop.call_soon_threadsafe(self._enqueue_audio, bytes(indata))
+        data = bytes(indata)
+        if self._live_audio:
+            duration = len(data) / (2 * self._input_settings.input_sample_rate * self._input_settings.input_channels)
+            self._loop.call_soon_threadsafe(self._enqueue_live_audio, time.monotonic() - duration, data)
+        else:
+            self._loop.call_soon_threadsafe(self._enqueue_audio, data)
+
+    def enable_live_audio(self) -> None:
+        self._live_audio = True
+        self._input_queue = asyncio.Queue(maxsize=5)
+
+    @property
+    def audio_capture_time(self) -> float | None:
+        return self._capture_time
+
+    def _enqueue_live_audio(self, captured_at: float, data: bytes) -> None:
+        if time.monotonic() - captured_at >= SOURCE_AUDIO_MAX_BUFFER_S:
+            LOGGER.warning('Dropping stale microphone callback audio.')
+            return
+        if self._input_queue.full():
+            self._input_queue.get_nowait()
+            LOGGER.warning('Live microphone queue is full; discarded oldest audio.')
+        self._input_queue.put_nowait((captured_at, data))
 
     def _enqueue_audio(self, data: bytes) -> None:
         if self._input_queue.full():

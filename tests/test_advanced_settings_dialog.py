@@ -27,6 +27,7 @@ class TestAdvancedSettingsDialog(unittest.TestCase):
             input_channels=2,
             output_sample_rate=8000,
             chunk_len=512,
+            include_source_audio=False,
             segmentation=SegmentationSettings(
                 use_interim_segmentation=True,
                 min_segment_words=5,
@@ -47,6 +48,7 @@ class TestAdvancedSettingsDialog(unittest.TestCase):
         dialog.restore_defaults()
 
         self.assertEqual(dialog.get_settings(), AdvancedSettings())
+        self.assertTrue(dialog.include_source_audio.isChecked())
         self.assertEqual(
             (INPUT_SAMPLE_RATE, INPUT_CHANNELS, OUTPUT_SAMPLE_RATE, CHUNK_LEN),
             (
@@ -113,7 +115,7 @@ class TestAdvancedSettingsDialog(unittest.TestCase):
         config = ConfigManager.create_user_config(
             {
                 'input_settings': {'input_sample_rate': 44100, 'input_channels': 2},
-                'output_settings': {'output_sample_rate': 8000, 'chunk_len': 2048},
+                'output_settings': {'output_sample_rate': 8000, 'chunk_len': 2048, 'include_source_audio': False},
                 'translator_settings': {'segmentation': {'min_segment_words': 4}},
             }
         )
@@ -126,3 +128,10 @@ class TestAdvancedSettingsDialog(unittest.TestCase):
         )
         self.assertEqual(settings.segmentation.min_segment_words, 4)
         self.assertIsNot(settings.segmentation, config.translator_settings.segmentation)
+        self.assertFalse(settings.include_source_audio)
+
+    def test_original_audio_enabled_by_default_and_toggle_is_collected(self):
+        dialog = self._dialog(AdvancedSettings())
+        self.assertTrue(dialog.include_source_audio.isChecked())
+        dialog.include_source_audio.setChecked(False)
+        self.assertFalse(dialog.get_settings().include_source_audio)

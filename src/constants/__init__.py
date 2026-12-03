@@ -36,6 +36,8 @@ class OutputMethod(StrEnum):
 
 
 OUTPUT = [method.value for method in OutputMethod]
+SOURCE_AUDIO_CHANNEL = 'original'
+SOURCE_AUDIO_MAX_BUFFER_S = 0.5
 
 THEMES = ('light', 'dark')
 

@@ -87,7 +87,7 @@ class TestTranslation(unittest.IsolatedAsyncioTestCase):
         mock_run_coro.return_value = mock_future
 
         self.translation.stop()
-        self.assertTrue(self.translation._shutdown_event.is_set())
+        mock_loop.call_soon_threadsafe.assert_called_once_with(self.translation._shutdown_event.set)
 
     @patch('asyncio.run_coroutine_threadsafe')
     def test_stop_timeout(self, mock_run_coro):
@@ -100,7 +100,7 @@ class TestTranslation(unittest.IsolatedAsyncioTestCase):
         mock_run_coro.return_value = mock_future
 
         self.translation.stop()
-        self.assertTrue(self.translation._shutdown_event.is_set())
+        mock_loop.call_soon_threadsafe.assert_called_once_with(self.translation._shutdown_event.set)
 
     @patch('asyncio.wait_for', new_callable=AsyncMock)
     async def test_wait_for_main_task_graceful(self, mock_wait):

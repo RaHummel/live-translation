@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication
 
 from config.config_manager import ConfigManager
 from config.model.config_models import UserConfig
-from core.factory import create_outputs, create_translator
+from core.factory import create_outputs, create_source_output, create_translator, validate_audio_config
 from core.translation_runner import TranslationRunner
 from gui.main_window import MainWindow
 from inputs.microphone import Microphone
@@ -72,7 +72,7 @@ def run_cli_mode(arguments, usr_config: UserConfig):
     if arguments.source_lang and provider_settings is not None:
         provider_settings.source_language = arguments.source_lang
 
-    translator, configured_languages = create_translator(usr_config)
+    configured_languages = provider_settings.target_languages if provider_settings is not None else {}
 
     # Target languages: CLI takes precedence over config, but must exist in the config (voice settings).
     target_langs = arguments.target_lang or list(configured_languages)
@@ -80,17 +80,27 @@ def run_cli_mode(arguments, usr_config: UserConfig):
         if lang not in configured_languages:
             raise ValueError(f'Target language {lang} not found in config')
 
+    original_only = validate_audio_config(usr_config, target_langs)
     sound_input = Microphone(usr_config.input_settings)
-    target_language_mapping = create_outputs(usr_config, target_langs)
-
-    translation = TranslationRunner(translator, sound_input, target_language_mapping)
-
+    target_language_mapping = {}
+    source_output = None
+    translation = None
     try:
+        translator = None if original_only else create_translator(usr_config)[0]
+        if not original_only:
+            target_language_mapping = create_outputs(usr_config, target_langs)
+        source_output = create_source_output(usr_config)
+        translation = TranslationRunner(translator, sound_input, target_language_mapping, source_output)
         translation.run()
+        if translation.error is not None:
+            raise RuntimeError(translation.error)
     finally:
         LOGGER.info('Translation stopped')
-        for output in target_language_mapping.values():
-            output.stop_audio_stream()
+        if translation is None:
+            for output in target_language_mapping.values():
+                output.stop_audio_stream()
+            if source_output is not None:
+                source_output.stop_audio_stream()
 
 
 def run_gui_mode(conf_manager: ConfigManager):
