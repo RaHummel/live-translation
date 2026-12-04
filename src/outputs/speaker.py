@@ -176,7 +176,7 @@ class Speaker(SoundOutput):
         self._router = router or SpeakerRouter(output_settings, {language: channel})
         self._play_lock = asyncio.Lock()
 
-    async def play(self, output_stream: AudioReadableStream) -> None:
+    async def play(self, output_stream: AudioReadableStream, segment_id: Optional[int] = None) -> None:
         async with self._play_lock:
             await self._router.play(self._language, output_stream)
 

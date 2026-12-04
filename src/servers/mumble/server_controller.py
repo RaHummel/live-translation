@@ -149,6 +149,17 @@ class MumbleServerController(ProcessServerController):
         self._channel_task_lock = threading.Lock()
         self._needs_channel_cleanup = False
         self._channel_generation = 0
+        self._channel_tasks = 0
+        self._channel_state_lock = threading.Lock()
+
+    def has_active_resources(self) -> bool:
+        with self._channel_state_lock:
+            return super().has_active_resources() or self._channel_tasks > 0
+
+    def reset_server_settings(self) -> None:
+        self._superuser_password = None
+        self._needs_channel_cleanup = False
+        self._channel_generation += 1
 
     def is_installed(self) -> bool:
         """Returns True if a Mumble Server binary is available (own install dir or default location)."""
@@ -302,10 +313,22 @@ class MumbleServerController(ProcessServerController):
                 manager.disconnect()
 
         def _run():
-            with self._channel_task_lock:
-                _execute()
+            try:
+                with self._channel_task_lock:
+                    _execute()
+            finally:
+                with self._channel_state_lock:
+                    self._channel_tasks -= 1
+                self.shutdown_finished.emit()
 
-        threading.Thread(target=_run, daemon=True, name=task_name).start()
+        with self._channel_state_lock:
+            self._channel_tasks += 1
+        try:
+            threading.Thread(target=_run, daemon=True, name=task_name).start()
+        except Exception:
+            with self._channel_state_lock:
+                self._channel_tasks -= 1
+            raise
 
     @staticmethod
     def _ensure_ini(install_dir: Path) -> Path:

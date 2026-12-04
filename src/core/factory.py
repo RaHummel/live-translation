@@ -6,7 +6,7 @@ create the components in exactly the same way.
 
 import logging
 from dataclasses import replace
-from typing import Dict, Iterable, Optional
+from typing import Callable, Dict, Iterable, Optional
 
 from pymumble_py3.constants import PYMUMBLE_SAMPLERATE
 
@@ -109,8 +109,16 @@ def create_translator(
     return translator, provider_settings.target_languages
 
 
-def create_outputs(config: UserConfig, target_languages: Iterable[str]) -> Dict[str, SoundOutput]:
-    """Instantiates and connects one SoundOutput per target language for the configured output method."""
+def create_outputs(
+    config: UserConfig,
+    target_languages: Iterable[str],
+    on_playback: Optional[Callable[[str, Optional[int]], None]] = None,
+) -> Dict[str, SoundOutput]:
+    """Instantiates and connects one SoundOutput per target language for the configured output method.
+
+    ``on_playback(language, segment_id)`` is invoked by WebRTC outputs whenever the segment that is
+    currently being streamed changes (``None`` while silent).
+    """
     output_settings = config.output_settings
     output_method = output_settings.output_method
     languages = list(target_languages)
@@ -133,7 +141,10 @@ def create_outputs(config: UserConfig, target_languages: Iterable[str]) -> Dict[
     lang_to_output: Dict[str, SoundOutput] = {}
     try:
         for lang in languages:
-            output = output_cls(output_settings, lang)
+            if output_method == OutputMethod.WEBRTC:
+                output = WebRTCOutput(output_settings, lang, on_playback=on_playback)
+            else:
+                output = output_cls(output_settings, lang)
             lang_to_output[lang] = output
             output.connect()
             LOGGER.debug('%s output initialized and connected for language: %s', output_method, lang)

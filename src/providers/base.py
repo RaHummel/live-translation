@@ -1,6 +1,7 @@
 """Shared "translate → show → synthesize → play" flow of the streaming translator providers."""
 
 import io
+import itertools
 import logging
 from abc import abstractmethod
 from typing import ClassVar, Dict, Optional
@@ -12,6 +13,9 @@ from core.translation_callbacks import TranslationCallbacks
 from utils.audio_utils import pcm_duration_seconds, tail_pause_seconds, trim_silence
 
 LOGGER = logging.getLogger(__name__)
+
+# Process-wide unique ids, so web UI clients can match text and playback across service restarts.
+_segment_ids = itertools.count(1)
 
 
 class PipelineTranslator(Translator):
@@ -65,13 +69,14 @@ class PipelineTranslator(Translator):
             LOGGER.warning(f'Empty translation for language: {language}')
             return
 
+        segment_id = next(_segment_ids)
         if self._translation_callbacks is not None:
-            self._translation_callbacks.update_target_field(language, translated_text)
+            self._translation_callbacks.update_target_field(language, translated_text, segment_id)
 
-        await self._speak(translated_text, language)
+        await self._speak(translated_text, language, segment_id)
         LOGGER.debug(f'Translation and TTS processed for language: {language}')
 
-    async def _speak(self, text: str, language: str) -> None:
+    async def _speak(self, text: str, language: str, segment_id: Optional[int] = None) -> None:
         """Synthesizes ``text`` at the backlog dependent speaking rate and plays it."""
         LOGGER.debug(f"Synthesizing speech for text: '{text[:50]}...' in language: {language}")
         try:
@@ -92,7 +97,7 @@ class PipelineTranslator(Translator):
                 return
 
             self._pipeline.register_playout(language, pcm_duration_seconds(pcm, sample_rate))
-            await self._language_to_output[language].play(io.BytesIO(pcm))
+            await self._language_to_output[language].play(io.BytesIO(pcm), segment_id=segment_id)
             LOGGER.debug(f'Audio playback initiated for language: {language}.')
         except Exception as e:
             LOGGER.error(f'Error during TTS or playback for language {language}: {e}', exc_info=True)

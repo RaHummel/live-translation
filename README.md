@@ -9,8 +9,9 @@ Real-time speech translation service with multi-language audio output.
 </p>
 
 <p>
-Live audio is transcribed, translated, converted back to speech, and streamed to separate Mumble
-channels — enabling multilingual audiences to listen in their preferred language.
+Live audio is transcribed, translated, converted back to speech, and delivered through speakers,
+Mumble channels, or WebRTC in a browser — enabling multilingual audiences to listen in their
+preferred language.
 </p>
 
 <p>
@@ -47,9 +48,10 @@ channels — enabling multilingual audiences to listen in their preferred langua
 
 - 🎙 **Real-time Speech Translation**
 - 🌍 **Multiple Target Languages in Parallel**
-- 🔊 **Audio Output via Speaker or Mumble**
+- 🔊 **Audio Output via Speaker, Mumble, or WebRTC**
+- 🌐 **Browser-based Listening via WebRTC** — language selection and live transcripts, no Mumble client required
 - 🎚 **Dedicated Physical Speaker Channel per Target Language**
-- 🤖 **Automated Mumble Server Setup** — no manual installation, channel or ACL configuration required
+- 🤖 **Automated Mumble and WebRTC Server Setup** — install and manage local output servers from the GUI
 - 🎛 **Configurable Language-to-Channel Mapping**
 - 🔄 **Modular Translator Architecture (AWS, Google supported)**
 - 🖥 **GUI + CLI Mode**
@@ -84,12 +86,13 @@ The following diagram illustrates the recommended setup:
    - **Text-to-Speech:** AWS Polly generates spoken audio per language  
 
 3. **Audio Distribution**  
-   Each language connects to a dedicated Mumble channel. The app can spin up and manage its own
-   embedded Mumble server automatically — channels, permissions (ACLs) and access are all
-   configured for you (see [🎧 Mumble Setup](#-mumble-setup) below).
+   Choose between physical speaker channels, dedicated Mumble channels, or WebRTC browser streams.
+   The app can automatically start and manage a local Mumble or MediaMTX WebRTC server
+   (see [🎧 Mumble Setup](#-mumble-setup) and [🌐 WebRTC Setup](#-webrtc-setup) below).
 
 4. **Audience Access**  
-   Listeners join their preferred language channel using:
+   With WebRTC, listeners open the server's web page in a browser on a device in the same network
+   and select their language. With Mumble, listeners join their preferred language channel using:
    - iOS: [Mumble](https://apps.apple.com/de/app/mumble/id443472808)  
    - Android: [Mumla](https://play.google.com/store/apps/details?id=se.lublin.mumla&hl=de)
 
@@ -252,6 +255,7 @@ channel/ACL configuration is needed.
 From the GUI, the app can:
 - **Download & install** a Mumble server binary locally (one click, no manual download).
 - **Start/stop** the embedded server for you.
+- **Uninstall** an installed Mumble or WebRTC server using the button in the Audio tab.
 - **Automatically create and remove language channels** to match your configured target
   languages, and apply the correct permissions (listen-only for the audience, speak access
   for the AI translator) — no manual ACL/group setup required.
@@ -262,6 +266,31 @@ target languages in the GUI.
 Only if you want to connect to your **own existing/external Mumble server** instead of the
 embedded one, see the manual setup guide:  
 👉 [docs/MumbleSetup.md](docs/MumbleSetup.md)
+
+---
+
+## 🌐 WebRTC Setup
+
+WebRTC output lets listeners hear the translation and read live transcripts in their browser,
+without installing a Mumble client. The app manages a local **MediaMTX** media server and a
+listener web page.
+
+1. In the **Audio** tab, select **WebRTC** as the output method.
+2. Click **Install WebRTC Server** to download MediaMTX.
+3. Start the translation. The WebRTC server starts automatically; **Start Server** also lets you
+   start it manually.
+4. Share the displayed **Web UI** address using **Copy URL** or **Show QR Code**. Listeners on
+   the same network open it, choose their language, and start listening.
+
+The **Network Settings** let you configure the web page's port and optionally override the
+announced host IP or the hostname shown in the URL. A custom hostname requires a matching DNS
+record in your network.
+
+On Windows, use **Add Firewall Rules** if other devices cannot reach the server. This requests
+administrator approval to allow access to the web page and WebRTC media ports.
+
+Use **Stop Server** to stop the local server, or **Uninstall WebRTC Server** to remove it when
+it is no longer needed.
 
 ---
 

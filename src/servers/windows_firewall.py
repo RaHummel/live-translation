@@ -102,13 +102,24 @@ def add_firewall_rules_elevated(port: int, rules: list[FirewallRule] | None = No
         for rule in rules
     )
     parameters = f'/c {command}'
+    success, error = run_elevated('cmd.exe', parameters, 'netsh')
+    if success:
+        LOGGER.info('Firewall rules %s added successfully.', [rule.name for rule in rules])
+    return success, error
 
+
+def run_elevated(
+    executable: str, parameters: str, name: str, success_codes: tuple[int, ...] = (0,)
+) -> tuple[bool, str]:
+    """Run a Windows executable with UAC elevation and wait for its exit."""
+    if sys.platform != 'win32':
+        return False, 'Administrator elevation is only supported on Windows.'
     execute_info = _SHELLEXECUTEINFOW()
     execute_info.cbSize = ctypes.sizeof(_SHELLEXECUTEINFOW)
     execute_info.fMask = _SEE_MASK_NOCLOSEPROCESS | _SEE_MASK_NO_CONSOLE
     execute_info.hwnd = None
     execute_info.lpVerb = 'runas'
-    execute_info.lpFile = 'cmd.exe'
+    execute_info.lpFile = executable
     execute_info.lpParameters = parameters
     execute_info.lpDirectory = None
     execute_info.nShow = _SW_HIDE
@@ -120,24 +131,25 @@ def add_firewall_rules_elevated(port: int, rules: list[FirewallRule] | None = No
         LOGGER.error('ShellExecuteExW failed (elevation likely rejected): error=%d', error_code)
         if error_code == 1223:  # ERROR_CANCELLED — user clicked "No" on the UAC prompt
             return False, 'Administrator privileges were denied.'
-        return False, f'Could not add firewall rules (error code {error_code}).'
+        return False, f'Could not run {name} (error code {error_code}).'
 
-    process_handle = execute_info.hProcess
-    if not process_handle:
-        return False, 'Could not monitor the firewall process.'
+    if not execute_info.hProcess:
+        return False, f'Could not monitor the {name} process.'
+    process_handle = wintypes.HANDLE(execute_info.hProcess)
 
     kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
     try:
-        kernel32.WaitForSingleObject(process_handle, _INFINITE)  # type: ignore[attr-defined]
+        if kernel32.WaitForSingleObject(process_handle, _INFINITE) != 0:  # type: ignore[attr-defined]
+            return False, f'Could not wait for the {name} process.'
         exit_code = wintypes.DWORD()
-        kernel32.GetExitCodeProcess(process_handle, ctypes.byref(exit_code))  # type: ignore[attr-defined]
+        if not kernel32.GetExitCodeProcess(process_handle, ctypes.byref(exit_code)):  # type: ignore[attr-defined]
+            return False, f'Could not determine the {name} exit code.'
     finally:
         kernel32.CloseHandle(process_handle)  # type: ignore[attr-defined]
 
-    if exit_code.value != 0:
-        return False, f'netsh exited with error code {exit_code.value}.'
+    if exit_code.value not in success_codes:
+        return False, f'{name} exited with error code {exit_code.value}.'
 
-    LOGGER.info('Firewall rules %s added successfully.', [rule.name for rule in rules])
     return True, ''
 
 
@@ -159,4 +171,3 @@ class FirewallRuleWorker(QObject):
         """Add the firewall rules. Run in a worker thread (blocks until the elevated process exits)."""
         success, error_msg = add_firewall_rules_elevated(self._port, self._rules)
         self.finished.emit(success, error_msg)
-

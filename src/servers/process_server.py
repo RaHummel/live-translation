@@ -105,6 +105,7 @@ class ProcessServerController(QObject):
     server_error = Signal(str)
     status_changed = Signal(str)
     shutdown_finished = Signal()
+    lifecycle_changed = Signal()
 
     #: Human-readable server name used in log and status messages.
     server_name = 'Server'
@@ -119,6 +120,10 @@ class ProcessServerController(QObject):
 
     def has_pending_start_threads(self) -> bool:
         return bool(self._start_threads)
+
+    def has_active_resources(self) -> bool:
+        """Include cancelled starts whose worker threads have not finished yet."""
+        return self.has_pending_start_threads() or (self._process is not None and self._process.poll() is None)
 
     def is_running(self) -> bool:
         """Returns True if the server process is alive."""
@@ -140,6 +145,7 @@ class ProcessServerController(QObject):
         self._start_thread = thread
         self._start_worker = worker
         self._start_threads.add(thread)
+        self.lifecycle_changed.emit()
 
         thread.started.connect(worker.run)
         worker.started.connect(thread.quit)
@@ -205,8 +211,8 @@ class ProcessServerController(QObject):
     def _terminate_process(self) -> None:
         """Terminates the server process (kills it if it doesn't exit in time)."""
         process = self._process
-        self._process = None
         if process is None or process.poll() is not None:
+            self._process = None
             return
         try:
             process.terminate()
@@ -215,5 +221,9 @@ class ProcessServerController(QObject):
             except subprocess.TimeoutExpired:
                 LOGGER.warning('%s did not terminate within %ss, killing.', self.server_name, _TERMINATE_TIMEOUT_S)
                 process.kill()
+                process.wait(timeout=_TERMINATE_TIMEOUT_S)
         except Exception as e:
             LOGGER.error('Error stopping %s: %s', self.server_name, e)
+        finally:
+            if process.poll() is not None:
+                self._process = None

@@ -78,7 +78,7 @@ class LiveOutput(LiveSoundOutput):
         self.chunks.append(pcm)
         self.budgets.append(max_buffer_s)
 
-    async def play(self, output_bytes):
+    async def play(self, output_bytes, segment_id=None):
         await self.play_live(output_bytes.read(), 0.5)
 
     def stop_audio_stream(self):

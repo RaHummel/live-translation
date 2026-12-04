@@ -26,6 +26,7 @@ from constants import MUMBLE_DEFAULT_PORT
 from constants.voices import TRANSLATOR
 from servers.mumble.installer import MumbleInstaller
 from servers.mumble.paths import find_murmur_binary, resolve_murmur_dir
+from servers.uninstaller import uninstall_pending_path
 from servers.windows_firewall import FirewallRuleWorker, firewall_rules_exist
 from utils.language_names import display_name, sorted_by_display_name
 from utils.network import get_local_ip
@@ -38,12 +39,17 @@ class MumbleWidget(QWidget):
     start_server_requested = Signal()
     stop_server_requested = Signal()
     custom_server_changed = Signal(bool)
+    uninstall_requested = Signal()
+    installation_changed = Signal()
 
     def __init__(self, mumble_settings: MumbleSettings, parent=None):
         super().__init__(parent)
         self._mumble_settings = mumble_settings
         self.channel_mapping = self._mumble_settings.language_channel_mapping
         self._murmur_dir = ConfigManager.get_app_config_dir() / 'murmur'
+        self.installing = False
+        self._uninstall_allowed = True
+        self._cleanup_pending = uninstall_pending_path('mumble', self._murmur_dir.parent).exists()
         self._setup_ui()
 
     @property
@@ -263,13 +269,26 @@ class MumbleWidget(QWidget):
         self._update_server_control_buttons()
 
     def _update_install_button(self):
-        if self._is_murmur_installed():
-            self._install_btn.setText('Mumble Server installed ✓')
-            self._install_btn.setEnabled(False)
+        if self._is_murmur_installed() or self._cleanup_pending:
+            self._install_btn.setText('Uninstall Mumble Server')
+            self._install_btn.setToolTip('Remove the Mumble server, its local data and settings.')
+            self._install_btn.setStatusTip('Permanently removes the local Mumble server and its configuration.')
+            self._install_btn.setEnabled(self._uninstall_allowed and not self.installing)
         else:
             self._install_btn.setText('Install Mumble Server')
-            self._install_btn.setEnabled(True)
+            self._install_btn.setToolTip('Download and install the Mumble server locally.')
+            self._install_btn.setStatusTip('Downloads the Mumble server from GitHub Releases.')
+            self._install_btn.setEnabled(not self.installing)
         self._update_server_control_buttons()
+
+    def set_uninstall_allowed(self, allowed: bool) -> None:
+        self._uninstall_allowed = allowed
+        if not self.installing:
+            self._update_install_button()
+
+    def finish_uninstall(self, cleanup_pending: bool) -> None:
+        self._cleanup_pending = cleanup_pending
+        self._update_install_button()
 
     def _update_firewall_button(self):
         """Refresh the firewall button's text/enabled state (Windows only)."""
@@ -301,6 +320,13 @@ class MumbleWidget(QWidget):
         )
 
     def _on_install_clicked(self):
+        if self._is_murmur_installed() or self._cleanup_pending:
+            self.uninstall_requested.emit()
+            return
+        if self.installing:
+            return
+        self.installing = True
+        self.installation_changed.emit()
         self._install_btn.setEnabled(False)
         self._install_btn.setText('Downloading… 0%')
 
@@ -309,6 +335,12 @@ class MumbleWidget(QWidget):
         self._install_thread = run_in_thread(
             self, self._installer, self._installer.run, self._installer.finished, self._on_install_finished
         )
+        self._install_thread.finished.connect(self._on_install_thread_finished)
+
+    def _on_install_thread_finished(self):
+        self.installing = False
+        self._update_install_button()
+        self.installation_changed.emit()
 
     def _on_install_progress(self, pct: int):
         self._install_btn.setText(f'Downloading… {pct}%')
@@ -336,11 +368,7 @@ class MumbleWidget(QWidget):
             )
 
     def _on_install_finished(self, success: bool, error_msg: str):
-        if success:
-            self._update_install_button()
-        else:
-            self._install_btn.setText('Install Mumble Server')
-            self._install_btn.setEnabled(True)
+        if not success:
             QMessageBox.critical(
                 self,
                 'Install Failed',

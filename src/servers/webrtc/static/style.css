@@ -116,6 +116,16 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   line-height: 1.5;
   max-height: 60vh;
 }
-.transcript p { margin: 0 0 .6rem; }
+.transcript p {
+  margin: 0 0 .6rem;
+  padding: .1rem .5rem;
+  border-left: 3px solid transparent;
+  border-radius: 4px;
+  transition: background-color .2s, border-color .2s;
+}
+.transcript p.speaking {
+  background: rgba(46, 134, 222, .15);
+  border-left-color: var(--accent);
+}
 .transcript p.latest { font-weight: 600; }
 .hint { color: var(--muted); font-size: 1rem; font-weight: normal; }

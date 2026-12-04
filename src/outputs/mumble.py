@@ -71,7 +71,7 @@ class MumbleClient(LiveSoundOutput):
             LOGGER.debug('Mumble connection has no control socket to close.')
         self._stopped = True
 
-    async def play(self, output_bytes: AudioReadableStream):
+    async def play(self, output_bytes: AudioReadableStream, segment_id: int | None = None):
         """Streams in-memory audio data from output_bytes to a Mumble server.
 
         Args:

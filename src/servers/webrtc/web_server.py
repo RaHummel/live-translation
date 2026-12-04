@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 from constants import MEDIAMTX_WEBRTC_PORT, SOURCE_AUDIO_CHANNEL
-from servers.webrtc.transcript_hub import TranscriptEntry, TranscriptHub
+from servers.webrtc.transcript_hub import HubEntry, PlaybackEntry, TranscriptHub
 
 LOGGER = logging.getLogger(__name__)
 
@@ -169,8 +169,15 @@ class _RequestHandler(BaseHTTPRequestHandler):
         finally:
             hub.unsubscribe(language, subscriber)
 
-    def _write_event(self, entry: TranscriptEntry):
-        data = json.dumps({'text': entry.text, 'ts': entry.timestamp}, ensure_ascii=False)
+    def _write_event(self, entry: HubEntry):
+        if isinstance(entry, PlaybackEntry):
+            # Named event, so clients that only handle `message` events ignore it.
+            self.wfile.write(f'event: playing\ndata: {json.dumps({"id": entry.segment_id})}\n\n'.encode('utf-8'))
+            return
+        payload = {'text': entry.text, 'ts': entry.timestamp}
+        if entry.segment_id is not None:
+            payload['id'] = entry.segment_id
+        data = json.dumps(payload, ensure_ascii=False)
         self.wfile.write(f'data: {data}\n\n'.encode('utf-8'))
 
     def _proxy_session(self, method: str):

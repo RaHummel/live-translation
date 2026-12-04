@@ -4,7 +4,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from servers.webrtc.transcript_hub import TranscriptHub
+from servers.webrtc.transcript_hub import PlaybackEntry, TranscriptHub
 from servers.webrtc.web_server import WebUIServer
 
 
@@ -38,6 +38,29 @@ class TestTranscriptHub(unittest.TestCase):
         hub.publish('de-DE', 'one')
         hub.publish('de-DE', 'two')  # dropped, must not raise
         self.assertEqual(subscriber.get_nowait().text, 'one')
+
+    def test_playing_state_is_broadcast_and_sent_to_late_subscribers(self):
+        hub = TranscriptHub()
+        early, _ = hub.subscribe('de-DE')
+        hub.publish('de-DE', 'Hallo', 5)
+        hub.set_playing('de-DE', 5)
+
+        self.assertEqual(early.get_nowait().segment_id, 5)
+        self.assertEqual(early.get_nowait(), PlaybackEntry(5))
+        _, history = hub.subscribe('de-DE')
+        self.assertEqual(history[-1], PlaybackEntry(5))
+
+        hub.set_playing('de-DE', None)
+        self.assertEqual(early.get_nowait(), PlaybackEntry(None))
+        _, history = hub.subscribe('de-DE')
+        self.assertEqual([entry.text for entry in history], ['Hallo'])
+
+    def test_clear_history_resets_playing_state(self):
+        hub = TranscriptHub()
+        hub.set_playing('de-DE', 1)
+        hub.clear_history()
+        _, history = hub.subscribe('de-DE')
+        self.assertEqual(history, [])
 
     def test_unsubscribe_and_close_all(self):
         hub = TranscriptHub()
@@ -180,6 +203,29 @@ class TestWebUIServer(unittest.TestCase):
         self.assertEqual(read_event(), 'Erster Satz')
         self.hub.publish('de-DE', 'Zweiter Satz')
         self.assertEqual(read_event(), 'Zweiter Satz')
+        conn.close()
+
+    def test_sse_sends_segment_ids_and_playing_events(self):
+        self.hub.publish('de-DE', 'Erster Satz', 3)
+        self.hub.set_playing('de-DE', 3)
+        conn = http.client.HTTPConnection('127.0.0.1', self.server.port, timeout=5)
+        conn.request('GET', '/events?lang=de-DE')
+        response = conn.getresponse()
+
+        def read_event():
+            event = 'message'
+            while True:
+                line = response.fp.readline().decode()
+                if line.startswith('event: '):
+                    event = line[len('event: ') :].strip()
+                elif line.startswith('data: '):
+                    return event, json.loads(line[len('data: ') :])
+
+        event, data = read_event()
+        self.assertEqual((event, data['text'], data['id']), ('message', 'Erster Satz', 3))
+        self.assertEqual(read_event(), ('playing', {'id': 3}))
+        self.hub.set_playing('de-DE', None)
+        self.assertEqual(read_event(), ('playing', {'id': None}))
         conn.close()
 
     def test_sse_rejects_invalid_language(self):

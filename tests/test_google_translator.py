@@ -3,7 +3,7 @@ import io
 import unittest
 import wave
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 from google.api_core.exceptions import InvalidArgument
 from google.cloud.speech_v2.types import cloud_speech
@@ -344,7 +344,34 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs['mime_type'], 'text/plain')
         self.assertEqual(kwargs['source_language_code'], 'de')
         self.assertEqual(kwargs['target_language_code'], 'en')
-        translator._speak.assert_awaited_once_with('Hello world', 'en-US')
+        translator._speak.assert_awaited_once_with('Hello world', 'en-US', ANY)
+
+    async def test_translate_and_tts_uses_same_new_segment_id_for_text_and_audio(self):
+        translator = self._build_translator()
+        translator._translation_callbacks = MagicMock()
+        translator._speak = AsyncMock()
+        translator._translate_text = AsyncMock(return_value='Hello')
+
+        await translator._translate_and_tts('Hallo', 'en-US')
+        await translator._translate_and_tts('Hallo', 'en-US')
+
+        text_ids = [c.args[2] for c in translator._translation_callbacks.update_target_field.call_args_list]
+        audio_ids = [c.args[2] for c in translator._speak.await_args_list]
+        self.assertEqual(text_ids, audio_ids)
+        self.assertLess(text_ids[0], text_ids[1])
+
+    async def test_speak_passes_segment_id_to_output(self):
+        translator = self._build_translator()
+        translator._tts_client = AsyncMock()
+        translator._tts_client.synthesize_speech = AsyncMock(
+            return_value=SimpleNamespace(audio_content=self._wav(b'\x00\x10' * 10))
+        )
+        sound_output = AsyncMock()
+        translator._language_to_output = {'en-US': sound_output}
+
+        await translator._speak('Hello world', 'en-US', 42)
+
+        self.assertEqual(sound_output.play.await_args.kwargs['segment_id'], 42)
 
     async def test_translate_and_tts_skips_tts_when_translation_is_empty(self):
         translator = self._build_translator()

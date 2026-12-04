@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 from pymumble_py3 import Mumble, messages
-from pymumble_py3.constants import PYMUMBLE_CONN_STATE_CONNECTED
+from pymumble_py3.constants import PYMUMBLE_CLBK_PERMISSIONDENIED, PYMUMBLE_CONN_STATE_CONNECTED
 
 from constants import MUMBLE_TRANSLATOR_TOKEN
 from servers.mumble.certs import CERTS_DIR, ensure_cert
@@ -66,6 +66,7 @@ class MumbleChannelManager:
                 keyfile=keyfile,
                 reconnect=False,
             )
+            self._mumble.callbacks.add_callback(PYMUMBLE_CLBK_PERMISSIONDENIED, self._on_permission_denied)
             self._mumble.start()
             self._mumble.is_ready()
 
@@ -79,6 +80,10 @@ class MumbleChannelManager:
         except Exception as e:
             LOGGER.error('MumbleChannelManager: connect error: %s', e, exc_info=True)
             return False
+
+    @staticmethod
+    def _on_permission_denied(message) -> None:
+        LOGGER.warning('MumbleChannelManager: server denied request: %s', str(message).replace('\n', ' '))
 
     def disconnect(self) -> None:
         """Close the SuperUser connection."""
@@ -171,15 +176,32 @@ class MumbleChannelManager:
 
         for name in to_create:
             try:
-                self._mumble.channels.new_channel(0, name, temporary=False)
-                if not self._wait_for_channel(name):
-                    raise RuntimeError(f'Mumble channel "{name}" did not become available.')
+                self._create_channel(name)
                 LOGGER.debug('MumbleChannelManager: created channel "%s".', name)
             except Exception as e:
                 LOGGER.warning('MumbleChannelManager: could not create "%s": %s', name, e, exc_info=True)
                 raise
 
-    def _wait_for_channel(self, name: str, timeout: float = 3.0) -> bool:
+    def _create_channel(self, name: str, attempts: int = 3, timeout: float = 5.0) -> None:
+        """Create a root-level channel and wait until the server confirms it.
+
+        On a freshly initialised server (e.g. first start on Windows) the
+        confirmation can take longer than usual, so retry a few times. A
+        retry first checks whether the channel appeared in the meantime to
+        avoid sending a duplicate create request.
+        """
+        if self._mumble is None:
+            raise RuntimeError('Mumble connection not initialised.')
+        for attempt in range(1, attempts + 1):
+            if attempt > 1 and self._find_channel(name) is not None:
+                return
+            self._mumble.channels.new_channel(0, name, temporary=False)
+            if self._wait_for_channel(name, timeout):
+                return
+            LOGGER.warning('MumbleChannelManager: channel "%s" not available (attempt %d/%d).', name, attempt, attempts)
+        raise RuntimeError(f'Mumble channel "{name}" did not become available.')
+
+    def _wait_for_channel(self, name: str, timeout: float = 5.0) -> bool:
         """Poll until the channel appears in the channels dict or timeout expires."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:

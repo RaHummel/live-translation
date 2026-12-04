@@ -2,6 +2,7 @@ import logging
 import threading
 import time
 from collections import deque
+from typing import Callable
 
 import opuslib
 
@@ -18,6 +19,8 @@ _RECONNECT_INTERVAL_S = 2.0
 # If the sender falls behind by more than this, the clock is re-synced instead of bursting.
 _MAX_LAG_S = 0.2
 
+PlaybackCallback = Callable[[str, int | None], None]
+
 
 class WebRTCOutput(LiveSoundOutput):
     """Streams translated speech for one language as Opus/RTP to the local MediaMTX server.
@@ -26,6 +29,10 @@ class WebRTCOutput(LiveSoundOutput):
     the path named after the language code. Audio is paced in real time by a
     background sender thread; while there is no speech, encoded silence is sent so
     the stream stays alive and the listeners' jitter buffers remain stable.
+
+    If ``on_playback`` is given, it is called from the sender thread with the id of the
+    segment (see :meth:`play`) whose audio is being sent, whenever that changes (``None``
+    while silent). It must not block.
     """
 
     def __init__(
@@ -35,6 +42,7 @@ class WebRTCOutput(LiveSoundOutput):
         host: str = '127.0.0.1',
         port: int = MEDIAMTX_RTSP_PORT,
         publisher: RtspOpusPublisher | None = None,
+        on_playback: PlaybackCallback | None = None,
     ):
         self._language = language
         self._sample_rate = output_settings.output_sample_rate
@@ -53,6 +61,12 @@ class WebRTCOutput(LiveSoundOutput):
         self._thread: threading.Thread | None = None
         self._timestamp = 0
         self._live_chunks: deque[tuple[float, int]] = deque()
+        self._on_playback = on_playback
+        # Segment markers as (start, end, segment_id) in absolute byte positions of the stream;
+        # `_consumed` counts all bytes ever removed from the buffer (sent or discarded).
+        self._segments: deque[tuple[int, int, int]] = deque()
+        self._consumed = 0
+        self._playing_id: int | None = None
         LOGGER.debug('WebRTC output initialized for %s', language)
 
     @property
@@ -82,10 +96,12 @@ class WebRTCOutput(LiveSoundOutput):
                 raise RuntimeError(f'WebRTC sender for {self._language} did not stop.')
             self._thread = None
         with self._buffer_lock:
-            self._buffer.clear()
+            self._discard_buffer_bytes(len(self._buffer))
             self._live_chunks.clear()
+            self._segments.clear()
+        self._report_playing(None)
 
-    async def play(self, output_bytes: AudioReadableStream) -> None:
+    async def play(self, output_bytes: AudioReadableStream, segment_id: int | None = None) -> None:
         """Queues 16 bit mono PCM for streaming. Returns immediately; pacing happens in the sender thread."""
         try:
             data = output_bytes.read()
@@ -94,6 +110,9 @@ class WebRTCOutput(LiveSoundOutput):
             if len(data) % 2:
                 data = data[:-1]
             with self._buffer_lock:
+                if segment_id is not None and self._on_playback is not None:
+                    start = self._consumed + len(self._buffer)
+                    self._segments.append((start, start + len(data), segment_id))
                 self._buffer.extend(data)
         except Exception as e:
             LOGGER.error(f'Error queueing WebRTC audio for {self._language}: {e}', exc_info=True)
@@ -116,7 +135,9 @@ class WebRTCOutput(LiveSoundOutput):
                 LOGGER.warning('WebRTC original audio buffer exceeded the live budget; discarded old audio.')
 
     def _discard_buffer_bytes(self, count: int) -> None:
+        count = min(count, len(self._buffer))
         del self._buffer[:count]
+        self._consumed += count
         while self._live_chunks and count:
             deadline, size = self._live_chunks.popleft()
             if size > count:
@@ -126,21 +147,42 @@ class WebRTCOutput(LiveSoundOutput):
 
     def _next_frame(self) -> bytes | None:
         """Pop the next PCM frame from the buffer (zero padded), or None if no speech is queued."""
+        return self._next_frame_with_segment()[0]
+
+    def _next_frame_with_segment(self) -> tuple[bytes | None, int | None]:
+        """Like :meth:`_next_frame`, but also returns the id of the segment the frame starts in, if known."""
         with self._buffer_lock:
             while self._live_chunks and time.monotonic() >= self._live_chunks[0][0]:
                 self._discard_buffer_bytes(self._live_chunks[0][1])
                 LOGGER.warning('Discarded stale WebRTC original audio before sending.')
             if not self._buffer:
-                return None
+                self._segments.clear()
+                return None, None
+            frame_start = self._consumed
+            while self._segments and self._segments[0][1] <= frame_start:
+                self._segments.popleft()
+            segment_id = None
+            if self._segments and self._segments[0][0] <= frame_start:
+                segment_id = self._segments[0][2]
             frame = bytes(self._buffer[: self._frame_bytes])
             self._discard_buffer_bytes(len(frame))
         if len(frame) < self._frame_bytes:
             frame += b'\x00' * (self._frame_bytes - len(frame))
-        return frame
+        return frame, segment_id
+
+    def _report_playing(self, segment_id: int | None) -> None:
+        if segment_id == self._playing_id or self._on_playback is None:
+            return
+        self._playing_id = segment_id
+        try:
+            self._on_playback(self._language, segment_id)
+        except Exception as e:
+            LOGGER.error('WebRTC playback callback for %s failed: %s', self._language, e)
 
     def _send_frame(self, was_speaking: bool) -> bool:
         """Encode and send one 20 ms frame. Returns whether this frame contained speech."""
-        pcm = self._next_frame()
+        pcm, segment_id = self._next_frame_with_segment()
+        self._report_playing(segment_id)
         speaking = pcm is not None
         encoded = self._encoder.encode(pcm if pcm is not None else self._silence, self._frame_samples)
         # Marker bit flags the first packet of a talkspurt (RFC 3551).

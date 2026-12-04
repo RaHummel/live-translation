@@ -40,11 +40,13 @@ class SoundInput(ABC):
 
 class SoundOutput(ABC):
     @abstractmethod
-    async def play(self, output_bytes: AudioReadableStream) -> None:
+    async def play(self, output_bytes: AudioReadableStream, segment_id: Optional[int] = None) -> None:
         """Plays the output audio bytes.
 
         Args:
             output_bytes (AudioReadableStream): The audio stream to play.
+            segment_id (Optional[int]): Id of the translated text segment this audio belongs to.
+                Outputs that can report playback progress use it; others ignore it.
         """
 
     @abstractmethod

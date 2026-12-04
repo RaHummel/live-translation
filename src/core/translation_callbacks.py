@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Optional
 
 
 @dataclass
@@ -7,4 +7,5 @@ class TranslationCallbacks:
     """A dataclass to hold callback functions for translation events."""
 
     update_source_field: Callable[[str], None]
-    update_target_field: Callable[[str, str], None]
+    # (language, translated text, segment id used to correlate the text with its audio playback)
+    update_target_field: Callable[[str, str, Optional[int]], None]

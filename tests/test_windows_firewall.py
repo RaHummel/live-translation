@@ -12,6 +12,7 @@ def _mock_ctypes() -> MagicMock:
     mock = MagicMock()
     mock.sizeof = real_ctypes.sizeof
     mock.byref = real_ctypes.byref
+    mock.windll.kernel32.WaitForSingleObject.return_value = 0
     return mock
 
 
@@ -69,6 +70,7 @@ class TestAddFirewallRulesElevated(unittest.TestCase):
 
             def fake_get_exit_code(_handle, exit_code_ref):
                 exit_code_ref._obj.value = 0
+                return True
 
             mock_ctypes.windll.shell32.ShellExecuteExW.side_effect = fake_shell_execute
             mock_ctypes.windll.kernel32.GetExitCodeProcess.side_effect = fake_get_exit_code
@@ -90,6 +92,7 @@ class TestAddFirewallRulesElevated(unittest.TestCase):
 
             def fake_get_exit_code(_handle, exit_code_ref):
                 exit_code_ref._obj.value = 1
+                return True
 
             mock_ctypes.windll.shell32.ShellExecuteExW.side_effect = fake_shell_execute
             mock_ctypes.windll.kernel32.GetExitCodeProcess.side_effect = fake_get_exit_code
@@ -109,6 +112,36 @@ class TestAddFirewallRulesElevated(unittest.TestCase):
 
             self.assertFalse(success)
             self.assertIn('monitor', error)
+
+    @patch('servers.windows_firewall.sys.platform', 'win32')
+    def test_failed_wait_is_not_reported_as_success(self):
+        with patch.object(windows_firewall, 'ctypes', _mock_ctypes()) as mock_ctypes:
+
+            def execute(info):
+                info._obj.hProcess = 12345
+                return True
+
+            mock_ctypes.windll.shell32.ShellExecuteExW.side_effect = execute
+            mock_ctypes.windll.kernel32.WaitForSingleObject.return_value = 0xFFFFFFFF
+            success, error = add_firewall_rules_elevated(64738)
+            self.assertFalse(success)
+            self.assertIn('wait', error)
+            mock_ctypes.windll.kernel32.CloseHandle.assert_called_once()
+
+    @patch('servers.windows_firewall.sys.platform', 'win32')
+    def test_failed_exit_code_query_is_not_reported_as_success(self):
+        with patch.object(windows_firewall, 'ctypes', _mock_ctypes()) as mock_ctypes:
+
+            def execute(info):
+                info._obj.hProcess = 12345
+                return True
+
+            mock_ctypes.windll.shell32.ShellExecuteExW.side_effect = execute
+            mock_ctypes.windll.kernel32.GetExitCodeProcess.return_value = False
+            success, error = add_firewall_rules_elevated(64738)
+            self.assertFalse(success)
+            self.assertIn('exit code', error)
+            mock_ctypes.windll.kernel32.CloseHandle.assert_called_once()
 
 
 class TestCustomFirewallRules(unittest.TestCase):
@@ -134,6 +167,7 @@ class TestCustomFirewallRules(unittest.TestCase):
 
             def fake_get_exit_code(_handle, exit_code_ref):
                 exit_code_ref._obj.value = 0
+                return True
 
             mock_ctypes.windll.shell32.ShellExecuteExW.side_effect = fake_shell_execute
             mock_ctypes.windll.kernel32.GetExitCodeProcess.side_effect = fake_get_exit_code

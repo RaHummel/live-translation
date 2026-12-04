@@ -63,6 +63,7 @@ hidden_imports = [
 datas = [
     ('src/gui/styles', 'gui/styles'),  # Include themes and icons
     ('src/servers/webrtc/static', 'servers/webrtc/static'),  # Listener web UI for the WebRTC output
+    ('img/live-translation-app.ico', 'img'),  # Window/taskbar icon
 ]
 
 # Binary files (shared libraries)

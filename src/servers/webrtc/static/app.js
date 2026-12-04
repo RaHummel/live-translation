@@ -5,6 +5,10 @@
   const CHANNEL_POLL_MS = 5000;
   const MAX_TRANSCRIPT_LINES = 200;
   const ICE_GATHERING_TIMEOUT_MS = 2000;
+  // Assumed delay between the server sending audio and the listener hearing it, until measured.
+  const DEFAULT_PLAYOUT_DELAY_MS = 150;
+  const MAX_PLAYOUT_DELAY_MS = 2000;
+  const STATS_POLL_MS = 2000;
 
   const el = {
     status: document.getElementById('status'),
@@ -26,6 +30,10 @@
     sessionUrl: null,
     events: null,
     retryTimer: null,
+    statsTimer: null,
+    playoutDelayMs: DEFAULT_PLAYOUT_DELAY_MS,
+    speakingId: null,
+    highlightTimers: new Set(),
     fontSize: parseFloat(localStorage.getItem('lt.fontSize')) || 1.25,
   };
 
@@ -179,6 +187,8 @@
   }
 
   function closePeer() {
+    clearInterval(state.statsTimer);
+    state.statsTimer = null;
     if (state.pc) {
       state.pc.onconnectionstatechange = null;
       state.pc.close();
@@ -206,6 +216,7 @@
       switch (pc.connectionState) {
         case 'connected':
           setStatus('Listening', 'ok');
+          startStatsPolling(pc);
           break;
         case 'failed':
         case 'disconnected':
@@ -247,6 +258,35 @@
     }
   }
 
+  // Measures how long received audio waits in the jitter buffer, so the text highlight
+  // can be delayed to match what the listener actually hears.
+  function startStatsPolling(pc) {
+    clearInterval(state.statsTimer);
+    let previous = { delay: 0, count: 0 };
+    const poll = async () => {
+      if (state.pc !== pc) return;
+      try {
+        const stats = await pc.getStats();
+        stats.forEach((report) => {
+          if (report.type !== 'inbound-rtp' || report.kind !== 'audio') return;
+          // Average over the last poll interval only, so the estimate follows changing network conditions.
+          const count = (report.jitterBufferEmittedCount || 0) - previous.count;
+          const delay = (report.jitterBufferDelay || 0) - previous.delay;
+          previous = { delay: report.jitterBufferDelay || 0, count: report.jitterBufferEmittedCount || 0 };
+          if (count <= 0) return;
+          const delayMs = (delay / count) * 1000;
+          if (Number.isFinite(delayMs)) {
+            state.playoutDelayMs = Math.min(MAX_PLAYOUT_DELAY_MS, Math.max(0, delayMs));
+          }
+        });
+      } catch (e) {
+        /* stats not available – keep the previous estimate */
+      }
+    };
+    poll();
+    state.statsTimer = setInterval(poll, STATS_POLL_MS);
+  }
+
   // ---- text (SSE) -----------------------------------------------------------------
 
   function isOriginalAudio(code) {
@@ -254,6 +294,8 @@
   }
 
   function clearTranscript(hint) {
+    clearHighlightTimers();
+    state.speakingId = null;
     el.transcript.innerHTML = '';
     if (hint) {
       const p = document.createElement('p');
@@ -263,7 +305,7 @@
     }
   }
 
-  function appendTranscript(text) {
+  function appendTranscript(text, id) {
     const hint = el.transcript.querySelector('.hint');
     if (hint) hint.remove();
 
@@ -276,12 +318,54 @@
     const p = document.createElement('p');
     p.className = 'latest';
     p.textContent = text;
+    if (id != null) {
+      p.dataset.id = String(id);
+      if (String(id) === state.speakingId) p.classList.add('speaking');
+    }
     el.transcript.appendChild(p);
 
     while (el.transcript.children.length > MAX_TRANSCRIPT_LINES) {
       el.transcript.firstElementChild.remove();
     }
     if (nearBottom) el.transcript.scrollTop = el.transcript.scrollHeight;
+  }
+
+  function clearHighlightTimers() {
+    for (const timer of state.highlightTimers) clearTimeout(timer);
+    state.highlightTimers.clear();
+  }
+
+  function isVisibleInTranscript(node) {
+    const box = el.transcript.getBoundingClientRect();
+    const rect = node.getBoundingClientRect();
+    return rect.bottom > box.top && rect.top < box.bottom;
+  }
+
+  function highlightSpeaking(id) {
+    const previous = el.transcript.querySelector('p.speaking');
+    // Only follow the spoken text if the listener has not scrolled away from it.
+    const following = !previous || isVisibleInTranscript(previous);
+    if (previous) previous.classList.remove('speaking');
+
+    state.speakingId = id == null ? null : String(id);
+    if (state.speakingId === null) return;
+    const current = el.transcript.querySelector(`p[data-id="${CSS.escape(state.speakingId)}"]`);
+    if (!current) return;
+    current.classList.add('speaking');
+    if (following && !isVisibleInTranscript(current)) {
+      const box = el.transcript.getBoundingClientRect();
+      const rect = current.getBoundingClientRect();
+      el.transcript.scrollTop += rect.top - box.top - el.transcript.clientHeight / 3;
+    }
+  }
+
+  function scheduleHighlight(events, id) {
+    // Highlight changes are delayed by the playout delay, so they match the audio the listener hears.
+    const timer = setTimeout(() => {
+      state.highlightTimers.delete(timer);
+      if (state.events === events) highlightSpeaking(id);
+    }, state.playoutDelayMs);
+    state.highlightTimers.add(timer);
   }
 
   function startText(code) {
@@ -294,15 +378,24 @@
     const events = new EventSource(`/events?lang=${encodeURIComponent(code)}`);
     events.onmessage = (event) => {
       try {
-        appendTranscript(JSON.parse(event.data).text);
+        const data = JSON.parse(event.data);
+        appendTranscript(data.text, data.id);
       } catch (e) {
         /* ignore malformed events */
       }
     };
+    events.addEventListener('playing', (event) => {
+      try {
+        scheduleHighlight(events, JSON.parse(event.data).id);
+      } catch (e) {
+        /* ignore malformed events */
+      }
+    });
     state.events = events;
   }
 
   function stopText() {
+    clearHighlightTimers();
     if (state.events) {
       state.events.close();
       state.events = null;

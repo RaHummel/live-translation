@@ -114,6 +114,14 @@ class TestTranslationController(unittest.TestCase):
         self.assertEqual(mock_output_cls.return_value.connect.call_count, 2)
 
     @patch('core.factory.WebRTCOutput')
+    def test_create_outputs_webrtc_passes_playback_callback(self, mock_output_cls):
+        callback = MagicMock()
+        self.config.output_settings.output_method = 'webrtc'
+        create_outputs(self.config, {'de-DE': None}, callback)
+
+        mock_output_cls.assert_called_once_with(self.config.output_settings, 'de-DE', on_playback=callback)
+
+    @patch('core.factory.WebRTCOutput')
     def test_create_outputs_webrtc_cleans_up_on_failure(self, mock_output_cls):
         first, second = MagicMock(), MagicMock()
         second.connect.side_effect = ConnectionError('down')
@@ -142,7 +150,7 @@ class TestTranslationController(unittest.TestCase):
         self.controller._on_target_text('de-DE', 'Hallo')
 
         self.controller.update_target_field_signal.emit.assert_called_once_with('de-DE', 'Hallo')
-        hub.publish.assert_called_once_with('de-DE', 'Hallo')
+        hub.publish.assert_called_once_with('de-DE', 'Hallo', None)
 
     def test_stop_timeout_does_not_report_success_or_unlock_settings(self):
         self.controller._active = True

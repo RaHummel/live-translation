@@ -50,6 +50,43 @@ class TestWebRTCOutput(unittest.TestCase):
         self.assertEqual(len(frame), 640)
         self.assertIsNone(self.output._next_frame())
 
+    def test_playback_callback_reports_segment_changes(self):
+        events = []
+        output = WebRTCOutput(
+            _settings(), 'de-DE', publisher=self.publisher, on_playback=lambda lang, seg: events.append((lang, seg))
+        )
+        asyncio.run(output.play(io.BytesIO(b'\x10\x00' * 640), segment_id=1))  # two frames
+        asyncio.run(output.play(io.BytesIO(b'\x10\x00' * 480), segment_id=2))  # 1.5 frames
+
+        was_speaking = False
+        for _ in range(5):
+            was_speaking = output._send_frame(was_speaking)
+
+        # Segment 2 starts in the third frame, the fourth frame is its padded rest, then silence.
+        self.assertEqual(events, [('de-DE', 1), ('de-DE', 2), ('de-DE', None)])
+
+    def test_playback_callback_skips_discarded_segments_and_reports_stop(self):
+        events = []
+        output = WebRTCOutput(
+            _settings(), 'de-DE', publisher=self.publisher, on_playback=lambda lang, seg: events.append(seg)
+        )
+        asyncio.run(output.play(io.BytesIO(b'\x10\x00' * 320), segment_id=1))
+        with output._buffer_lock:
+            output._discard_buffer_bytes(640)
+        asyncio.run(output.play(io.BytesIO(b'\x10\x00' * 320), segment_id=2))
+        output._send_frame(False)
+        output.stop_audio_stream()
+
+        self.assertEqual(events, [2, None])
+
+    def test_playback_callback_errors_do_not_break_sending(self):
+        callback = MagicMock(side_effect=RuntimeError('boom'))
+        output = WebRTCOutput(_settings(), 'de-DE', publisher=self.publisher, on_playback=callback)
+        asyncio.run(output.play(io.BytesIO(b'\x10\x00' * 320), segment_id=7))
+
+        self.assertTrue(output._send_frame(False))
+        callback.assert_called_once_with('de-DE', 7)
+
     def test_8khz_frame_size(self):
         output = WebRTCOutput(_settings(8000), 'en-US', publisher=self.publisher)
         self.assertEqual(output._frame_bytes, 320)

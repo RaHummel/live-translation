@@ -1,4 +1,5 @@
 import json
+import tempfile
 import unittest
 from dataclasses import asdict
 from pathlib import Path
@@ -73,9 +74,10 @@ class TestConfigManager(unittest.TestCase):
         new_config = cm.config
         new_config.input_settings.input_device = 'new_mic'
 
-        with patch('builtins.open', mock_open()) as mocked_file:
+        with tempfile.TemporaryDirectory() as directory:
+            cm._config_path = Path(directory) / 'config.json'
             cm.store_config(new_config)
-            mocked_file.assert_called_once_with(self.mock_config_path, 'w')
+            self.assertEqual(json.loads(cm._config_path.read_text())['input_settings']['input_device'], 'new_mic')
 
     def test_create_user_config_defaults(self):
         config = ConfigManager.create_user_config({})

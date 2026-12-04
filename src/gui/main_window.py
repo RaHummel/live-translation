@@ -1,4 +1,5 @@
 import logging
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -31,8 +32,10 @@ from gui.live_output_widget import LiveOutputWidget
 from gui.theme import load_stylesheet, status_label_style, themed_icon
 from gui.translator_widget import TranslatorWidget
 from servers.mumble.server_controller import MumbleServerController
+from servers.uninstaller import ServerKind, ServerUninstaller, uninstall_pending_path
 from servers.webrtc.paths import get_mediamtx_dir
 from servers.webrtc.server_controller import WebRTCServerController
+from utils.qt_worker import run_in_thread
 
 LOGGER = logging.getLogger(__name__)
 
@@ -69,8 +72,10 @@ class MainWindow(QMainWindow):
         self._preparing_service = False
         self._stop_servers_after_service = False
         self._closing = False
+        self._uninstall_server: ServerKind | None = None
 
         self._connect_signals()
+        self._refresh_server_management()
 
         # Connect the target transcribe dashboard to the translator tab widget
         self.translator_tab_widget.add_target_lang_signal(self.live_output_dashboard.update_target_transcript_outputs)
@@ -101,6 +106,15 @@ class MainWindow(QMainWindow):
         self._controller.service_error.connect(self._handle_service_error)
         self._mumble_server_controller.shutdown_finished.connect(self._close_when_ready)
         self._webrtc_server_controller.shutdown_finished.connect(self._close_when_ready)
+        for controller in (self._mumble_server_controller, self._webrtc_server_controller):
+            controller.lifecycle_changed.connect(self._refresh_server_management)
+            controller.status_changed.connect(self._refresh_server_management)
+            controller.shutdown_finished.connect(self._refresh_server_management)
+        self.audio_tab_widget.mumble_widget.uninstall_requested.connect(lambda: self._handle_uninstall_server('mumble'))
+        self.audio_tab_widget.webrtc_widget.uninstall_requested.connect(lambda: self._handle_uninstall_server('webrtc'))
+        for widget in (self.audio_tab_widget.mumble_widget, self.audio_tab_widget.webrtc_widget):
+            widget.installation_changed.connect(self._refresh_server_management)
+            widget.installation_changed.connect(self._close_when_ready)
         for widget in (
             self.translator_tab_widget.aws_tab_widget,
             self.translator_tab_widget.google_tab_widget,
@@ -133,7 +147,7 @@ class MainWindow(QMainWindow):
         )
 
         # Connect mumble widget manual server control buttons
-        self.audio_tab_widget.mumble_widget.start_server_requested.connect(self._output_servers.start_mumble_server)
+        self.audio_tab_widget.mumble_widget.start_server_requested.connect(self._handle_manual_mumble_start)
         self.audio_tab_widget.mumble_widget.stop_server_requested.connect(self._mumble_server_controller.stop)
 
         # Problems while preparing the output server before the translation starts
@@ -407,11 +421,120 @@ class MainWindow(QMainWindow):
         self._sync_speaker_target_languages()
 
     def _set_audio_settings_enabled(self, enabled: bool) -> None:
+        enabled = enabled and not self._maintenance_active()
         self.audio_tab_widget.set_source_settings_locked(not enabled)
         self.translator_tab_widget.translator_select.setEnabled(enabled)
         self.translator_tab_widget.translator_stacked.setEnabled(enabled)
         self.load_action.setEnabled(enabled)
-        self.audio_tab_widget.output_method.setEnabled(not self._preparing_service)
+        self.audio_tab_widget.output_method.setEnabled(not self._preparing_service and not self._maintenance_active())
+
+    def _maintenance_active(self) -> bool:
+        return (
+            self._uninstall_server is not None
+            or self.audio_tab_widget.mumble_widget.installing
+            or self.audio_tab_widget.webrtc_widget.installing
+        )
+
+    def _refresh_server_management(self, *_args) -> None:
+        idle = not self._preparing_service and not self._controller.is_active() and not self._closing
+        available = idle and not self._maintenance_active()
+        self.audio_tab_widget.mumble_widget.set_uninstall_allowed(
+            available and not self._mumble_server_controller.has_active_resources()
+        )
+        self.audio_tab_widget.webrtc_widget.set_uninstall_allowed(
+            available and not self._webrtc_server_controller.has_active_resources()
+        )
+        self._set_audio_settings_enabled(idle)
+        self.start_action.setEnabled(available)
+        self.save_action.setEnabled(not self._maintenance_active() and not self._closing)
+        self.advanced_settings_action.setEnabled(available)
+        self.translator_tab_widget.advanced_settings_button.setEnabled(available)
+
+    def _handle_uninstall_server(self, server: ServerKind) -> None:
+        controller = self._mumble_server_controller if server == 'mumble' else self._webrtc_server_controller
+
+        def busy() -> bool:
+            return (
+                self._maintenance_active()
+                or self._preparing_service
+                or self._controller.is_active()
+                or controller.has_active_resources()
+                or self._closing
+            )
+
+        if busy():
+            QMessageBox.warning(self, 'Server Busy', 'Stop the server and translation before uninstalling.')
+            return
+        name = 'Mumble' if server == 'mumble' else 'WebRTC'
+        message = (
+            f'Uninstall the {name} server?\n\n'
+            'All its local server files, configurations, logs and settings will be removed.'
+        )
+        if server == 'mumble':
+            message += '\nThis also deletes the channel database, certificates and SuperUser password.'
+            if sys.platform == 'win32':
+                message += (
+                    '\nThe systemwide Mumble Server will be uninstalled (administrator privileges may be required).'
+                )
+        message += '\n\nWindows Firewall rules and all other LiveTranslation settings will be kept.'
+        if (
+            QMessageBox.question(
+                self,
+                f'Uninstall {name} Server',
+                message,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        # A modal dialog processes events; recheck after it closes.
+        if busy():
+            QMessageBox.warning(self, 'Server Busy', 'Stop the server and translation before uninstalling.')
+            return
+        self._uninstall_server = server
+        self._output_servers.cancel_start()
+        self._refresh_server_management()
+        widget = self.audio_tab_widget.mumble_widget if server == 'mumble' else self.audio_tab_widget.webrtc_widget
+        widget._install_btn.setText('Uninstalling...')
+        self._uninstaller = ServerUninstaller(server, ConfigManager.get_app_config_dir())
+        self._uninstall_thread = run_in_thread(
+            self, self._uninstaller, self._uninstaller.run, self._uninstaller.finished, self._on_uninstall_finished
+        )
+        self._uninstall_thread.finished.connect(self._on_uninstall_thread_finished)
+
+    def _on_uninstall_finished(self, success: bool, error: str) -> None:
+        server = self._uninstall_server
+        if server is None:
+            return
+        widget = self.audio_tab_widget.mumble_widget if server == 'mumble' else self.audio_tab_widget.webrtc_widget
+        if success:
+            controller = self._mumble_server_controller if server == 'mumble' else self._webrtc_server_controller
+            controller.reset_server_settings()
+            try:
+                self._config_manager.reset_server_settings(server)
+                uninstall_pending_path(server, ConfigManager.get_app_config_dir()).unlink(missing_ok=True)
+            except (OSError, ValueError) as failure:
+                LOGGER.error('Could not persist reset %s settings: %s', server, failure, exc_info=True)
+                success = False
+                error = (
+                    f'Server files were removed, but settings cleanup is incomplete:\n{failure}\n'
+                    'Retry Uninstall to finish cleanup.'
+                )
+            settings = self._config_manager.config.output_settings
+            widget.update_settings(settings.mumble_settings if server == 'mumble' else settings.webrtc_settings)
+            widget.set_server_running(False)
+        widget.finish_uninstall(cleanup_pending=not success)
+        if not success:
+            QMessageBox.critical(self, 'Uninstall Failed', error)
+        else:
+            self._statusBar.showMessage('Server uninstalled and its settings reset.', 5000)
+        self._sync_speaker_target_languages()
+
+    def _on_uninstall_thread_finished(self) -> None:
+        self._uninstall_server = None
+        self._refresh_server_management()
+        self._close_when_ready()
 
     def _handle_output_method_changed(self, _method: str) -> None:
         self._output_servers.cancel_start()
@@ -428,11 +551,12 @@ class MainWindow(QMainWindow):
         if self._stop_servers_after_service:
             self._stop_servers_after_service = False
             self._output_servers.stop_servers()
+        self._refresh_server_management()
         if self._closing:
             self.close()
 
     def _close_when_ready(self) -> None:
-        if self._closing and not self._controller.is_active():
+        if self._closing and not self._controller.is_active() and not self._maintenance_active():
             self.close()
 
     def _reset_preparation(self, *_args) -> None:
@@ -441,6 +565,7 @@ class MainWindow(QMainWindow):
             self._output_servers.cancel_start()
             self.start_button_signal.emit(True)
             self.stop_button_signal.emit(False)
+            self._refresh_server_management()
 
     def _handle_service_error(self, message: str) -> None:
         QMessageBox.critical(self, 'Audio Service Error', message)
@@ -463,6 +588,9 @@ class MainWindow(QMainWindow):
 
     def _handle_start_button(self):
         """Prepares the output server (if needed) and starts the translation service."""
+        if self._maintenance_active() or self._closing:
+            QMessageBox.warning(self, 'Server Busy', 'Wait until server installation or removal finishes.')
+            return
         try:
             self.live_output_dashboard.clear_transcripts()
             current_config = self._collect_config_data()
@@ -479,8 +607,17 @@ class MainWindow(QMainWindow):
             self._reset_preparation()
             QMessageBox.warning(self, 'Validation Error', str(e))
 
+    def _handle_manual_mumble_start(self):
+        if self._maintenance_active() or self._closing:
+            QMessageBox.warning(self, 'Server Busy', 'Wait until server installation or removal finishes.')
+            return
+        self._output_servers.start_mumble_server()
+
     def _handle_manual_webrtc_start(self):
         """Handles manual server start from the WebRTC widget button."""
+        if self._maintenance_active() or self._closing:
+            QMessageBox.warning(self, 'Server Busy', 'Wait until server installation or removal finishes.')
+            return
         if self._original_source_language() is not None:
             try:
                 validate_audio_config(self._collect_config_data(), self._get_active_target_languages())
@@ -505,6 +642,11 @@ class MainWindow(QMainWindow):
         """Handles graceful shutdown when the main window is closed."""
         LOGGER.info('Application closing. Initiating graceful shutdown.')
         self.stop_action.setEnabled(False)
+        if self._maintenance_active():
+            self._closing = True
+            self._refresh_server_management()
+            event.ignore()
+            return
         if self._controller.is_active():
             self._closing = True
             event.ignore()
@@ -512,8 +654,8 @@ class MainWindow(QMainWindow):
             return
         self._output_servers.stop_servers()
         if (
-            self._mumble_server_controller.has_pending_start_threads()
-            or self._webrtc_server_controller.has_pending_start_threads()
+            self._mumble_server_controller.has_active_resources()
+            or self._webrtc_server_controller.has_active_resources()
         ):
             self._closing = True
             event.ignore()

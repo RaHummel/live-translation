@@ -11,6 +11,7 @@ from config.model.config_models import UserConfig
 from core.factory import create_outputs, create_source_output, create_translator, validate_audio_config
 from core.translation_runner import TranslationRunner
 from gui.main_window import MainWindow
+from gui.theme import app_icon
 from inputs.microphone import Microphone
 
 
@@ -112,7 +113,15 @@ def run_gui_mode(conf_manager: ConfigManager):
     """
     LOGGER = logging.getLogger(__name__)
     LOGGER.info('Starting Translation Service in GUI mode...')
+    if sys.platform == 'win32':
+        # Own AppUserModelID so Windows shows our icon in the taskbar instead of python's.
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('RaHummel.LiveTranslation')
     app = QApplication(sys.argv)
+    icon = app_icon()
+    if icon is not None:
+        app.setWindowIcon(icon)
     window = MainWindow(conf_manager)
     window.show()
     sys.exit(app.exec())

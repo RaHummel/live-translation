@@ -60,6 +60,7 @@ class TestMumbleServerController(unittest.TestCase):
     def test_stop_terminates_running_process(self):
         mock_process = MagicMock()
         mock_process.poll.return_value = None
+        mock_process.wait.side_effect = lambda **_kwargs: setattr(mock_process.poll, 'return_value', 0)
         self.controller._process = mock_process
 
         self.controller.stop()
@@ -68,6 +69,29 @@ class TestMumbleServerController(unittest.TestCase):
         mock_process.wait.assert_called_once()
         self.controller.server_stopped.emit.assert_called_once()
         self.assertIsNone(self.controller._process)
+
+    def test_failed_termination_keeps_uninstall_locked(self):
+        mock_process = MagicMock()
+        mock_process.poll.return_value = None
+        mock_process.terminate.side_effect = OSError('access denied')
+        self.controller._process = mock_process
+        self.controller.stop()
+        self.assertTrue(self.controller.has_active_resources())
+
+    @patch('servers.mumble.server_controller.threading.Thread')
+    def test_queued_channel_tasks_block_uninstall_until_disconnected(self, thread):
+        self.controller._superuser_password = 'password'
+        self.controller._run_channel_manager_task('test', action=lambda _manager: None)
+        self.assertTrue(self.controller.has_active_resources())
+        with patch('servers.mumble.server_controller.MumbleChannelManager') as manager_class:
+            manager_class.return_value.connect.return_value = True
+            thread.call_args.kwargs['target']()
+            manager_class.return_value.disconnect.assert_called_once()
+        self.assertFalse(self.controller.has_active_resources())
+
+    def test_start_threads_block_uninstall_even_without_process(self):
+        self.controller._start_threads.add(MagicMock())
+        self.assertTrue(self.controller.has_active_resources())
 
     def test_stop_disconnects_channel_manager(self):
         mock_manager = MagicMock()

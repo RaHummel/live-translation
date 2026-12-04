@@ -123,6 +123,15 @@ class WebRTCServerController(ProcessServerController):
     def is_running(self) -> bool:
         return super().is_running() and self._web_server is not None and self._web_server.is_running()
 
+    def has_active_resources(self) -> bool:
+        return super().has_active_resources() or self._web_server is not None
+
+    def reset_server_settings(self) -> None:
+        self._channels = []
+        self._host_ip = ''
+        self._hostname = ''
+        self._hub.clear_history()
+
     def set_channels(self, languages: Iterable[str], source_language: str | None = None) -> None:
         """Set the language channels offered in the web UI."""
         self._channels = sorted(((lang, display_name(lang)) for lang in languages), key=lambda c: c[1].lower())

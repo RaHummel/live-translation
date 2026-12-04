@@ -76,7 +76,8 @@ class TranslationController(QObject):
                 translator = None
             else:
                 translator, target_languages = create_translator(config, self._callbacks)
-                lang_to_output = create_outputs(config, target_languages)
+                on_playback = transcript_hub.set_playing if transcript_hub is not None else None
+                lang_to_output = create_outputs(config, target_languages, on_playback)
             source_output = create_source_output(config)
             LOGGER.debug('Microphone input initialized.')
 
@@ -126,13 +127,13 @@ class TranslationController(QObject):
         shutdown_thread = threading.Thread(target=self._shutdown_and_join, daemon=True)
         shutdown_thread.start()
 
-    def _on_target_text(self, language: str, text: str) -> None:
+    def _on_target_text(self, language: str, text: str, segment_id: Optional[int] = None) -> None:
         """Forwards translated text to the GUI and, if set, to the web UI transcript hub."""
         self.update_target_field_signal.emit(language, text)
         hub = self._transcript_hub
         if hub is not None:
             try:
-                hub.publish(language, text)
+                hub.publish(language, text, segment_id)
             except Exception as e:
                 LOGGER.error('Failed to publish transcript for %s: %s', language, e)
 

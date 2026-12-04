@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+import tempfile
+from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 
@@ -54,9 +56,20 @@ class ConfigManager:
         Args:
             config_data (UserConfig): The configuration data to store.
         """
-        json_data = asdict(config_data)
-        with open(self._config_path, 'w') as file:
-            json.dump(json_data, file, indent=2)
+        self._store_json(asdict(config_data))
+
+    def _store_json(self, json_data: dict) -> None:
+        temporary_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode='w', encoding='utf-8', dir=self._config_path.parent, prefix='.config-', delete=False
+            ) as file:
+                temporary_path = Path(file.name)
+                json.dump(json_data, file, indent=2)
+            os.replace(temporary_path, self._config_path)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
 
     def load_config(self, config_path: str | Path | None = None) -> UserConfig:
         """
@@ -86,6 +99,24 @@ class ConfigManager:
             LOGGER.error(f'Error decoding configuration file: {e}. Using default settings.')
 
         return ConfigManager.create_user_config(raw_config)
+
+    def reset_server_settings(self, server: str) -> None:
+        """Clear only this server's settings in memory and the persisted configuration."""
+        settings_name = {'mumble': 'mumble_settings', 'webrtc': 'webrtc_settings'}[server]
+        defaults = getattr(self.create_user_config({}).output_settings, settings_name)
+        setattr(self.config.output_settings, settings_name, deepcopy(defaults))
+        if self._config_path.exists():
+            with self._config_path.open(encoding='utf-8') as file:
+                raw = json.load(file)
+        else:
+            raw = asdict(self.config)
+        if not isinstance(raw, dict):
+            raise ValueError('The configuration file must contain a JSON object.')
+        output = raw.setdefault('output_settings', {})
+        if not isinstance(output, dict):
+            raise ValueError('Output settings must contain a JSON object.')
+        output[settings_name] = asdict(defaults)
+        self._store_json(raw)
 
     @staticmethod
     def get_app_config_dir() -> Path:

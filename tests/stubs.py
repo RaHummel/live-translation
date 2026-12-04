@@ -12,7 +12,7 @@ class SoundOutputStub(SoundOutput):
         self.played_bytes = None
         self.stop_called = False
 
-    async def play(self, output_bytes: StreamingBody) -> None:
+    async def play(self, output_bytes: StreamingBody, segment_id=None) -> None:
         self.play_called = True
         self.played_bytes = output_bytes
 

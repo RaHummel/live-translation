@@ -21,6 +21,7 @@ from config.config_manager import ConfigManager
 from config.model.config_models import WebRTCSettings
 from constants import MEDIAMTX_ICE_UDP_PORT
 from gui.qr_code_dialog import QrCodeDialog
+from servers.uninstaller import uninstall_pending_path
 from servers.webrtc.installer import MediaMTXInstaller
 from servers.webrtc.paths import find_mediamtx_binary, get_mediamtx_dir
 from servers.windows_firewall import FirewallRule, FirewallRuleWorker, firewall_rules_exist
@@ -41,12 +42,17 @@ def webrtc_firewall_rules(web_port: int) -> list[FirewallRule]:
 class WebRTCWidget(QWidget):
     start_server_requested = Signal()
     stop_server_requested = Signal()
+    uninstall_requested = Signal()
+    installation_changed = Signal()
 
     def __init__(self, webrtc_settings: WebRTCSettings, parent=None):
         super().__init__(parent)
         self._settings = webrtc_settings
         self._install_dir = get_mediamtx_dir(ConfigManager.get_app_config_dir())
         self._url: str | None = None
+        self.installing = False
+        self._uninstall_allowed = True
+        self._cleanup_pending = uninstall_pending_path('webrtc', self._install_dir.parent).exists()
         self._setup_ui()
 
     # --- public API -----------------------------------------------------------------
@@ -224,15 +230,28 @@ class WebRTCWidget(QWidget):
 
     def _update_install_button(self):
         installed = self.is_installed()
-        if installed:
-            self._install_btn.setText('WebRTC Server installed ✓')
-            self._install_btn.setEnabled(False)
+        if installed or self._cleanup_pending:
+            self._install_btn.setText('Uninstall WebRTC Server')
+            self._install_btn.setToolTip('Remove the WebRTC server, its local data and settings.')
+            self._install_btn.setStatusTip('Permanently removes MediaMTX and its configuration.')
+            self._install_btn.setEnabled(self._uninstall_allowed and not self.installing)
         else:
             self._install_btn.setText('Install WebRTC Server')
-            self._install_btn.setEnabled(True)
+            self._install_btn.setToolTip('Download and install the MediaMTX WebRTC server locally.')
+            self._install_btn.setStatusTip('Downloads MediaMTX from GitHub Releases.')
+            self._install_btn.setEnabled(not self.installing)
         self._start_server_btn.setVisible(installed)
         self._stop_server_btn.setVisible(installed)
         self._server_status_label.setVisible(installed)
+
+    def set_uninstall_allowed(self, allowed: bool) -> None:
+        self._uninstall_allowed = allowed
+        if not self.installing:
+            self._update_install_button()
+
+    def finish_uninstall(self, cleanup_pending: bool) -> None:
+        self._cleanup_pending = cleanup_pending
+        self._update_install_button()
 
     def _update_firewall_button(self):
         if sys.platform != 'win32':
@@ -248,6 +267,13 @@ class WebRTCWidget(QWidget):
     # --- slots ----------------------------------------------------------------------
 
     def _on_install_clicked(self):
+        if self.is_installed() or self._cleanup_pending:
+            self.uninstall_requested.emit()
+            return
+        if self.installing:
+            return
+        self.installing = True
+        self.installation_changed.emit()
         self._install_btn.setEnabled(False)
         self._install_btn.setText('Downloading… 0%')
         self._installer = MediaMTXInstaller(self._install_dir)
@@ -255,9 +281,14 @@ class WebRTCWidget(QWidget):
         self._install_thread = run_in_thread(
             self, self._installer, self._installer.run, self._installer.finished, self._on_install_finished
         )
+        self._install_thread.finished.connect(self._on_install_thread_finished)
+
+    def _on_install_thread_finished(self):
+        self.installing = False
+        self._update_install_button()
+        self.installation_changed.emit()
 
     def _on_install_finished(self, success: bool, error_msg: str):
-        self._update_install_button()
         if not success:
             QMessageBox.critical(self, 'Install Failed', f'Could not install the WebRTC server:\n\n{error_msg}')
 
