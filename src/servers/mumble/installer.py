@@ -1,8 +1,10 @@
+import json
 import logging
 import os
 import shutil
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 from servers.mumble.paths import get_windows_mumble_dir
@@ -10,13 +12,12 @@ from servers.release_installer import ReleaseInstaller
 
 LOGGER = logging.getLogger(__name__)
 
-GITHUB_API_URL = 'https://api.github.com/repos/mumble-voip/mumble/releases/latest'
+GITHUB_RELEASES_API_URL = 'https://api.github.com/repos/mumble-voip/mumble/releases?per_page=100'
 
 
 class MumbleInstaller(ReleaseInstaller):
     """Downloads and installs the Mumble server binary from GitHub Releases (see `ReleaseInstaller`)."""
 
-    github_api_url = GITHUB_API_URL
     display_name = 'Mumble server'
 
     def __init__(self, install_dir: Path, parent=None):
@@ -78,3 +79,34 @@ class MumbleInstaller(ReleaseInstaller):
         elif sys.platform == 'win32':
             return name.endswith('.x64.exe')
         return False
+
+    def _fetch_latest_release(self) -> dict:
+        releases = [
+            release for release in self._fetch_releases() if not release.get('draft') and not release.get('prerelease')
+        ]
+        if not releases:
+            raise RuntimeError('No stable Mumble releases found.')
+
+        release = (
+            next(
+                (r for r in releases if any(self._asset_matches(a['name']) for a in r.get('assets', []))),
+                releases[0],
+            )
+            if sys.platform == 'darwin'
+            else releases[0]
+        )
+        if release is not releases[0]:
+            LOGGER.warning(
+                'No matching Mumble server asset in the latest stable release; using release %s.',
+                release.get('tag_name', 'without a tag'),
+            )
+        return release
+
+    @staticmethod
+    def _fetch_releases() -> list[dict]:
+        request = urllib.request.Request(
+            GITHUB_RELEASES_API_URL,
+            headers={'User-Agent': 'LiveTranslation-App', 'Accept': 'application/json'},
+        )
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return json.loads(response.read().decode())
