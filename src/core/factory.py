@@ -51,10 +51,14 @@ def validate_audio_config(config: UserConfig, target_languages: Iterable[str]) -
             if rate != PYMUMBLE_SAMPLERATE:
                 raise ValueError(
                     f'Mumble original audio requires {PYMUMBLE_SAMPLERATE} Hz input. '
-                    'Set Input Sample Rate in Advanced Settings; no resampling is performed.'
+                    'Disable automatic sample rates and set the input rate in Advanced Settings; '
+                    'no resampling is performed.'
                 )
         elif rate not in (8000, 12000, 16000, 24000, 48000):
-            raise ValueError('WebRTC original audio requires 8000, 12000, 16000, 24000 or 48000 Hz mono input.')
+            raise ValueError(
+                'WebRTC original audio requires 8000, 12000, 16000, 24000 or 48000 Hz mono input. '
+                'Disable automatic sample rates and choose a supported rate in Advanced Settings.'
+            )
     return enabled and not languages
 
 

@@ -9,4 +9,13 @@ def select_device_in_combo(combo: QComboBox, device_index: int | None, device_na
             combo.setCurrentIndex(idx)
             return
     if device_name:
-        combo.setCurrentText(device_name)
+        index = combo.findText(device_name)
+        if index < 0 and ' (' in device_name:
+            index = combo.findText(device_name.rsplit(' (', 1)[0])
+        elif index < 0:
+            index = next(
+                (i for i in range(combo.count()) if combo.itemText(i).startswith(f'{device_name} (')),
+                -1,
+            )
+        if index >= 0:
+            combo.setCurrentIndex(index)

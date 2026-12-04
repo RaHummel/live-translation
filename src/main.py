@@ -13,6 +13,7 @@ from core.translation_runner import TranslationRunner
 from gui.main_window import MainWindow
 from gui.theme import app_icon
 from inputs.microphone import Microphone
+from utils.audio_sample_rates import resolve_automatic_sample_rates
 
 
 def get_log_file_path() -> Path:
@@ -67,6 +68,8 @@ def run_cli_mode(arguments, usr_config: UserConfig):
     """
     LOGGER = logging.getLogger(__name__)
     LOGGER.info('Starting Translation Service in CLI mode...')
+
+    usr_config = resolve_automatic_sample_rates(usr_config)
 
     # Override config with CLI arguments if provided
     provider_settings = usr_config.translator_settings.provider_settings()

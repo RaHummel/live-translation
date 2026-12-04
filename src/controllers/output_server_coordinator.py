@@ -14,6 +14,7 @@ from core.factory import source_audio_enabled, validate_audio_config
 from servers.mumble.server_controller import MumbleServerController
 from servers.webrtc.server_controller import WebRTCServerController
 from servers.webrtc.transcript_hub import TranscriptHub
+from utils.audio_sample_rates import resolve_automatic_sample_rates
 from utils.language_names import display_name, source_audio_name
 
 LOGGER = logging.getLogger(__name__)
@@ -99,6 +100,7 @@ class OutputServerCoordinator(QObject):
         self, config: UserConfig, target_languages: set[str], start_translation: StartTranslation
     ) -> None:
         """Prepares the output server required by *config* and then calls *start_translation*."""
+        config = resolve_automatic_sample_rates(config)
         output = config.output_settings
         validate_audio_config(config, target_languages)
         if (
@@ -125,7 +127,8 @@ class OutputServerCoordinator(QObject):
     def start_mumble_server(self) -> None:
         """Starts the embedded Mumble server (e.g. from the manual start button)."""
         password, first_init = self._superuser_password()
-        self._mumble.start(password, first_init=first_init)
+        port = self._config_manager.config.output_settings.mumble_settings.port
+        self._mumble.start(password, first_init=first_init, port=port)
 
     def start_webrtc_server(
         self, settings: WebRTCSettings, target_languages: set[str], source_language: str | None = None
@@ -183,7 +186,11 @@ class OutputServerCoordinator(QObject):
             sync_channels_then_start,
             lambda msg: self.error.emit('Mumble Server Error', f'Could not start Mumble server:\n{msg}'),
         )
-        self._mumble.start(password, first_init=first_init)
+        self._mumble.start(
+            password,
+            first_init=first_init,
+            port=config.output_settings.mumble_settings.port,
+        )
 
     def _superuser_password(self) -> tuple[str, bool]:
         """Returns (password, first_init); generates and persists a password on first use."""

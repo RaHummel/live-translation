@@ -15,6 +15,7 @@ def run_in_thread(
     run_method,
     finished_signal: SignalInstance,
     on_finished=None,
+    on_thread_finished=None,
 ) -> QThread:
     """Move *worker* to a new `QThread`, wire it up, and start it.
 
@@ -28,6 +29,8 @@ def run_in_thread(
             if given, *on_finished*.
         on_finished: Optional slot connected to *finished_signal*, called with
             whatever arguments the signal carries.
+        on_thread_finished: Optional slot connected to ``thread.finished``,
+            called after the worker thread has stopped.
 
     Returns:
         The started `QThread` (caller only needs this if it wants to keep a
@@ -42,6 +45,8 @@ def run_in_thread(
     finished_signal.connect(thread.quit)
     finished_signal.connect(worker.deleteLater)
     thread.finished.connect(thread.deleteLater)
+    if on_thread_finished is not None:
+        thread.finished.connect(on_thread_finished)
 
     thread.start()
     return thread

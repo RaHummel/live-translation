@@ -37,6 +37,7 @@ from constants import (
 class AdvancedSettings:
     """Expert settings that are hidden from the main window and edited in :class:`AdvancedSettingsDialog`."""
 
+    automatic_sample_rates: bool = True
     input_sample_rate: int = INPUT_SAMPLE_RATE
     input_channels: int = INPUT_CHANNELS
     output_sample_rate: int = OUTPUT_SAMPLE_RATE
@@ -47,6 +48,7 @@ class AdvancedSettings:
     @classmethod
     def from_config(cls, config: UserConfig) -> 'AdvancedSettings':
         return cls(
+            automatic_sample_rates=config.automatic_sample_rates,
             input_sample_rate=config.input_settings.input_sample_rate,
             input_channels=config.input_settings.input_channels,
             output_sample_rate=config.output_settings.output_sample_rate,
@@ -68,6 +70,7 @@ class AdvancedSettingsDialog(QDialog):
 
     def get_settings(self) -> AdvancedSettings:
         return AdvancedSettings(
+            automatic_sample_rates=self.automatic_sample_rates.isChecked(),
             input_sample_rate=self.input_sample_rate.value(),
             input_channels=self.input_channels.value(),
             output_sample_rate=int(self.output_sample_rate.currentData()),
@@ -83,6 +86,7 @@ class AdvancedSettingsDialog(QDialog):
         )
 
     def set_settings(self, settings: AdvancedSettings) -> None:
+        self.automatic_sample_rates.setChecked(settings.automatic_sample_rates)
         self.input_sample_rate.setValue(settings.input_sample_rate)
         self.input_channels.setValue(settings.input_channels)
         index = self.output_sample_rate.findData(settings.output_sample_rate)
@@ -100,6 +104,7 @@ class AdvancedSettingsDialog(QDialog):
         self.max_speaking_rate.setValue(segmentation.max_speaking_rate)
         self.max_backlog_s.setValue(segmentation.max_backlog_s)
         self._update_segment_fields_enabled()
+        self._update_sample_rate_fields_enabled(self.automatic_sample_rates.isChecked())
 
     def restore_defaults(self) -> None:
         self.set_settings(AdvancedSettings())
@@ -131,6 +136,14 @@ class AdvancedSettingsDialog(QDialog):
     def _build_audio_group(self) -> QGroupBox:
         group = QGroupBox('Audio')
         layout = self._form_layout(group)
+
+        self.automatic_sample_rates = QCheckBox('Automatically select sample rates')
+        self.automatic_sample_rates.setToolTip(
+            'Uses a microphone rate supported by the selected device and speech-to-text provider, and a '
+            'TTS-compatible output rate. The audio is not resampled. Turn this off to use the rates below.'
+        )
+        self.automatic_sample_rates.toggled.connect(self._update_sample_rate_fields_enabled)
+        layout.addRow(self.automatic_sample_rates)
 
         self.input_sample_rate = QSpinBox(
             minimum=INPUT_SAMPLE_RATE_RANGE[0], maximum=INPUT_SAMPLE_RATE_RANGE[1], singleStep=1000
@@ -210,3 +223,7 @@ class AdvancedSettingsDialog(QDialog):
         enabled = self.use_interim_segmentation.isChecked()
         self.min_segment_words.setEnabled(enabled)
         self.max_segment_words.setEnabled(enabled)
+
+    def _update_sample_rate_fields_enabled(self, automatic: bool) -> None:
+        self.input_sample_rate.setEnabled(not automatic)
+        self.output_sample_rate.setEnabled(not automatic)

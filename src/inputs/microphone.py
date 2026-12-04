@@ -44,16 +44,29 @@ class Microphone(SoundInput):
             bytes: Audio data chunks.
         """
         self._loop = asyncio.get_running_loop()
-        self._audio_stream = sounddevice.RawInputStream(
-            dtype='int16',
-            channels=self._input_settings.input_channels,
-            samplerate=self._input_settings.input_sample_rate,
-            blocksize=self._buffer_frames,
-            device=self._input_device_info['index'],
-            callback=self._callback,
-        )
-
-        self._audio_stream.start()
+        try:
+            self._audio_stream = sounddevice.RawInputStream(
+                dtype='int16',
+                channels=self._input_settings.input_channels,
+                samplerate=self._input_settings.input_sample_rate,
+                blocksize=self._buffer_frames,
+                device=self._input_device_info['index'],
+                callback=self._callback,
+            )
+            self._audio_stream.start()
+        except sounddevice.PortAudioError as error:
+            if self._audio_stream is not None:
+                try:
+                    self._audio_stream.close()
+                except sounddevice.PortAudioError as cleanup_error:
+                    LOGGER.warning('Could not close the failed microphone stream: %s', cleanup_error)
+                finally:
+                    self._audio_stream = None
+            raise RuntimeError(
+                f'Could not open input device "{self._input_device_info["name"]}" '
+                f'at {self._input_settings.input_sample_rate} Hz. Try another microphone/host API '
+                'or choose a rate supported by the device in Advanced Settings.'
+            ) from error
 
         LOGGER.debug('Audio stream started with device: %s', self._input_device_info['name'])
 
@@ -137,10 +150,10 @@ class Microphone(SoundInput):
         return get_audio_device(device_index, 'input')
 
     @staticmethod
-    def list_input_devices() -> List[Mapping]:
-        """Lists all available input devices.
+    def list_input_devices(group_host_apis: bool = True) -> List[Mapping]:
+        """Lists input devices, optionally grouping Windows host API variants.
 
         Returns:
             List[Mapping]: A list of input device information dictionaries.
         """
-        return list_audio_devices('input')
+        return list_audio_devices('input', group_host_apis=group_host_apis)

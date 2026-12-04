@@ -35,6 +35,7 @@ from servers.mumble.server_controller import MumbleServerController
 from servers.uninstaller import ServerKind, ServerUninstaller, uninstall_pending_path
 from servers.webrtc.paths import get_mediamtx_dir
 from servers.webrtc.server_controller import WebRTCServerController
+from utils.audio_sample_rates import resolve_automatic_sample_rates
 from utils.qt_worker import run_in_thread
 
 LOGGER = logging.getLogger(__name__)
@@ -262,7 +263,11 @@ class MainWindow(QMainWindow):
 
         self.tabs_config = QTabWidget(tabPosition=QTabWidget.TabPosition.North)
         self.tabs_config.tabBar().setUsesScrollButtons(False)
-        self.audio_tab_widget = AudioWidget(config.input_settings, config.output_settings)
+        self.audio_tab_widget = AudioWidget(
+            config.input_settings,
+            config.output_settings,
+            automatic_sample_rates=self._advanced_settings.automatic_sample_rates,
+        )
         self.translator_tab_widget = TranslatorWidget(config.translator_settings)
         self.tabs_config.addTab(self.audio_tab_widget, 'Audio')
         self.tabs_config.addTab(self.translator_tab_widget, 'Translator')
@@ -296,6 +301,7 @@ class MainWindow(QMainWindow):
         dialog = AdvancedSettingsDialog(self._advanced_settings, self)
         if dialog.exec() == AdvancedSettingsDialog.DialogCode.Accepted:
             self._advanced_settings = dialog.get_settings()
+            self.audio_tab_widget.set_automatic_sample_rates(self._advanced_settings.automatic_sample_rates)
             self._sync_speaker_target_languages()
             self._statusBar.showMessage('Advanced settings applied. Save the configuration to keep them.', 5000)
             LOGGER.debug(f'Advanced settings updated: {self._advanced_settings}')
@@ -355,7 +361,11 @@ class MainWindow(QMainWindow):
 
     def _populate_config_data(self, config: UserConfig):
         self._apply_hidden_settings(config)
-        self.audio_tab_widget.update_settings(config.input_settings, config.output_settings)
+        self.audio_tab_widget.update_settings(
+            config.input_settings,
+            config.output_settings,
+            automatic_sample_rates=config.automatic_sample_rates,
+        )
         self.translator_tab_widget.update_settings(config.translator_settings)
         self.live_output_dashboard.update_settings(config.translator_settings)
         self._sync_speaker_target_languages()
@@ -381,7 +391,13 @@ class MainWindow(QMainWindow):
                 show_source_transcript=dashboard.show_source_transcript_checkbox.isChecked(),
                 show_transcript=dashboard.is_target_transcript_shown,
             )
-            return UserConfig(input_settings, output_settings, translator_settings, theme=self._current_theme)
+            return UserConfig(
+                input_settings,
+                output_settings,
+                translator_settings,
+                theme=self._current_theme,
+                automatic_sample_rates=advanced.automatic_sample_rates,
+            )
         except Exception as e:
             LOGGER.error('Error while collecting config data from GUI widgets.', exc_info=True)
             raise ValueError('Invalid configuration data in GUI. Please check all fields.') from e
@@ -499,9 +515,13 @@ class MainWindow(QMainWindow):
         widget._install_btn.setText('Uninstalling...')
         self._uninstaller = ServerUninstaller(server, ConfigManager.get_app_config_dir())
         self._uninstall_thread = run_in_thread(
-            self, self._uninstaller, self._uninstaller.run, self._uninstaller.finished, self._on_uninstall_finished
+            self,
+            self._uninstaller,
+            self._uninstaller.run,
+            self._uninstaller.finished,
+            self._on_uninstall_finished,
+            self._on_uninstall_thread_finished,
         )
-        self._uninstall_thread.finished.connect(self._on_uninstall_thread_finished)
 
     def _on_uninstall_finished(self, success: bool, error: str) -> None:
         server = self._uninstall_server
@@ -593,7 +613,7 @@ class MainWindow(QMainWindow):
             return
         try:
             self.live_output_dashboard.clear_transcripts()
-            current_config = self._collect_config_data()
+            current_config = resolve_automatic_sample_rates(self._collect_config_data())
             validate_audio_config(current_config, self._get_active_target_languages())
             self._preparing_service = True
             self.start_button_signal.emit(False)
@@ -620,7 +640,8 @@ class MainWindow(QMainWindow):
             return
         if self._original_source_language() is not None:
             try:
-                validate_audio_config(self._collect_config_data(), self._get_active_target_languages())
+                config = resolve_automatic_sample_rates(self._collect_config_data())
+                validate_audio_config(config, self._get_active_target_languages())
             except ValueError as error:
                 QMessageBox.warning(self, 'Audio Settings', str(error))
                 return

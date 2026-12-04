@@ -16,7 +16,7 @@ from utils.network import port_open
 
 LOGGER = logging.getLogger(__name__)
 
-_STARTUP_TIMEOUT = 10  # seconds to wait for port to become available
+_STARTUP_TIMEOUT = 30  # seconds to wait for port to become available
 
 # Murmur >= 1.6 changed argument style
 _NEW_OPTS_MIN_VERSION = (1, 6)
@@ -30,12 +30,15 @@ _EBADARCH = getattr(errno, 'EBADARCH', 86)
 class _ServerStartWorker(ProcessStartWorker):
     """Runs in a QThread: starts Mumble Server and waits until the port is reachable."""
 
-    def __init__(self, binary_path: Path, ini_path: Path, password: str, first_init: bool):
+    def __init__(
+        self, binary_path: Path, ini_path: Path, password: str, first_init: bool, port: int = MUMBLE_DEFAULT_PORT
+    ):
         super().__init__()
         self._binary_path = binary_path
         self._ini_path = ini_path
         self._password = password
         self._first_init = first_init
+        self._port = port
 
     def run(self):
         try:
@@ -71,7 +74,7 @@ class _ServerStartWorker(ProcessStartWorker):
 
             self._launch_and_wait(
                 args,
-                lambda: port_open(MUMBLE_DEFAULT_PORT),
+                lambda: port_open(self._port),
                 name='Mumble Server',
                 timeout_s=_STARTUP_TIMEOUT,
                 poll_interval_s=0.3,
@@ -146,6 +149,7 @@ class MumbleServerController(ProcessServerController):
         super().__init__(install_dir, parent)
         self._channel_manager: MumbleChannelManager | None = None
         self._superuser_password: str | None = None
+        self._port = MUMBLE_DEFAULT_PORT
         self._channel_task_lock = threading.Lock()
         self._needs_channel_cleanup = False
         self._channel_generation = 0
@@ -165,11 +169,12 @@ class MumbleServerController(ProcessServerController):
         """Returns True if a Mumble Server binary is available (own install dir or default location)."""
         return find_murmur_binary(resolve_murmur_dir(self._install_dir)) is not None
 
-    def start(self, password: str, first_init: bool = False):
+    def start(self, password: str, first_init: bool = False, port: int = MUMBLE_DEFAULT_PORT):
         """Start Mumble Server asynchronously.
 
         Args:
             password: The superuser password (used only when first_init=True).
+            port: Port for the managed Mumble server.
             first_init: True → pass --supw to set the password in Mumble Server's DB.
         """
         self._superuser_password = password
@@ -189,10 +194,11 @@ class MumbleServerController(ProcessServerController):
             self.server_error.emit(msg)
             return
 
-        ini_path = self._ensure_ini(self._install_dir)
+        self._port = port
+        ini_path = self._ensure_ini(self._install_dir, port)
 
         self.status_changed.emit('Starting Mumble server…')
-        self._start_worker_thread(_ServerStartWorker(binary, ini_path, password, first_init))
+        self._start_worker_thread(_ServerStartWorker(binary, ini_path, password, first_init, port))
 
     def stop(self):
         """Stop the running Mumble Server process."""
@@ -292,7 +298,7 @@ class MumbleServerController(ProcessServerController):
         def _execute():
             if generation != self._channel_generation:
                 return
-            manager = MumbleChannelManager(host='127.0.0.1', port=MUMBLE_DEFAULT_PORT, password=password)
+            manager = MumbleChannelManager(host='127.0.0.1', port=self._port, password=password)
             try:
                 if not manager.connect():
                     raise RuntimeError(f'{task_name}: could not connect channel manager.')
@@ -331,8 +337,8 @@ class MumbleServerController(ProcessServerController):
             raise
 
     @staticmethod
-    def _ensure_ini(install_dir: Path) -> Path:
-        """Create murmur.ini with explicit database path if it doesn't exist."""
+    def _ensure_ini(install_dir: Path, port: int = MUMBLE_DEFAULT_PORT) -> Path:
+        """Create murmur.ini or update its port while preserving other settings."""
         ini_path = install_dir / 'murmur.ini'
         db_path = install_dir / 'murmur.sqlite'
         log_path = install_dir / 'murmur.log'
@@ -347,12 +353,40 @@ class MumbleServerController(ProcessServerController):
             ini_path.write_text(
                 f'database="{db_path.as_posix()}"\n'
                 f'logfile="{log_path.as_posix()}"\n'
-                f'port={MUMBLE_DEFAULT_PORT}\n'
+                f'port={port}\n'
                 'allowping=true\n'
                 'registerName=Live Translation\n'
                 f'welcometext={welcometext}\n',
                 encoding='utf-8',
             )
             LOGGER.info('Created murmur.ini at %s', ini_path)
+        else:
+            content = ini_path.read_text(encoding='utf-8')
+            lines = content.splitlines(keepends=True)
+            section_start = next(
+                (index for index, line in enumerate(lines) if re.match(r'^[ \t]*\[', line)),
+                len(lines),
+            )
+            port_indexes = [
+                index
+                for index, line in enumerate(lines[:section_start])
+                if re.match(r'^[ \t]*port[ \t]*=', line, re.IGNORECASE)
+            ]
+            if port_indexes:
+                for index in port_indexes:
+                    line_ending = (
+                        '\r\n' if lines[index].endswith('\r\n') else '\n' if lines[index].endswith('\n') else ''
+                    )
+                    lines[index] = f'port={port}{line_ending}'
+                updated_content = ''.join(lines)
+            elif section_start < len(lines):
+                lines.insert(section_start, f'port={port}\n')
+                updated_content = ''.join(lines)
+            else:
+                separator = '' if not content or content.endswith(('\n', '\r')) else '\n'
+                updated_content = f'{content}{separator}port={port}\n'
+
+            if updated_content != content:
+                ini_path.write_text(updated_content, encoding='utf-8')
 
         return ini_path

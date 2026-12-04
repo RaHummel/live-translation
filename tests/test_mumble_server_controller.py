@@ -52,6 +52,15 @@ class TestMumbleServerController(unittest.TestCase):
         self.controller.server_error.emit.assert_called_once()
         self.assertIn('binary not found', self.controller.server_error.emit.call_args[0][0])
 
+    @patch('servers.mumble.server_controller.find_murmur_binary', return_value=Path('/tmp/murmurd'))
+    @patch.object(MumbleServerController, '_ensure_ini', return_value=Path('/tmp/murmur.ini'))
+    @patch.object(MumbleServerController, '_start_worker_thread')
+    def test_start_passes_configured_port_to_worker(self, start_worker, _ensure_ini, _find_binary):
+        self.controller.start('pw', port=64800)
+
+        worker = start_worker.call_args.args[0]
+        self.assertEqual(worker._port, 64800)
+
     def test_stop_does_nothing_when_not_running(self):
         self.controller.stop()
 
@@ -81,11 +90,13 @@ class TestMumbleServerController(unittest.TestCase):
     @patch('servers.mumble.server_controller.threading.Thread')
     def test_queued_channel_tasks_block_uninstall_until_disconnected(self, thread):
         self.controller._superuser_password = 'password'
+        self.controller._port = 64800
         self.controller._run_channel_manager_task('test', action=lambda _manager: None)
         self.assertTrue(self.controller.has_active_resources())
         with patch('servers.mumble.server_controller.MumbleChannelManager') as manager_class:
             manager_class.return_value.connect.return_value = True
             thread.call_args.kwargs['target']()
+            self.assertEqual(manager_class.call_args.kwargs['port'], 64800)
             manager_class.return_value.disconnect.assert_called_once()
         self.assertFalse(self.controller.has_active_resources())
 
@@ -141,18 +152,43 @@ class TestMumbleServerController(unittest.TestCase):
                 if line.startswith(('database=', 'logfile=')):
                     self.assertNotIn('\\', line)
 
-    def test_ensure_ini_does_not_overwrite_existing_file(self):
+    def test_ensure_ini_updates_port_and_preserves_existing_settings(self):
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
             install_dir = Path(tmp)
             ini_path = install_dir / 'murmur.ini'
-            ini_path.write_text('custom content', encoding='utf-8')
+            ini_path.write_text('database="custom.sqlite"\nport=64738\ncustom=value\n', encoding='utf-8')
 
-            result_path = MumbleServerController._ensure_ini(install_dir)
+            result_path = MumbleServerController._ensure_ini(install_dir, 64800)
 
-            self.assertEqual(ini_path.read_text(encoding='utf-8'), 'custom content')
+            self.assertEqual(
+                ini_path.read_text(encoding='utf-8'),
+                'database="custom.sqlite"\nport=64800\ncustom=value\n',
+            )
             self.assertEqual(result_path, ini_path)
+
+    def test_ensure_ini_adds_configured_port_when_missing(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ini_path = Path(tmp) / 'murmur.ini'
+            ini_path.write_text('database="custom.sqlite"', encoding='utf-8')
+
+            MumbleServerController._ensure_ini(Path(tmp), 64800)
+
+            self.assertEqual(ini_path.read_text(encoding='utf-8'), 'database="custom.sqlite"\nport=64800\n')
+
+    def test_ensure_ini_preserves_section_port_settings(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ini_path = Path(tmp) / 'murmur.ini'
+            ini_path.write_text('[Ice]\nport=1234\n', encoding='utf-8')
+
+            MumbleServerController._ensure_ini(Path(tmp), 64800)
+
+            self.assertEqual(ini_path.read_text(encoding='utf-8'), 'port=64800\n[Ice]\nport=1234\n')
 
 
 class TestServerStartWorker(unittest.TestCase):
@@ -198,6 +234,23 @@ class TestServerStartWorker(unittest.TestCase):
 
     def test_port_open_false_when_connection_fails(self):
         self.assertFalse(port_open(1))  # port 1 unlikely open/reserved
+
+    @patch('servers.mumble.server_controller.port_open', return_value=True)
+    @patch('servers.process_server.subprocess.Popen')
+    @patch.object(_ServerStartWorker, '_detect_murmur_version', return_value=None)
+    def test_run_checks_configured_port(self, _version, _popen, port_check):
+        _popen.return_value.poll.return_value = None
+        worker = _ServerStartWorker(
+            Path('/bin/murmurd'), Path('/tmp/murmur.ini'), 'pw', first_init=False, port=64800
+        )
+        worker.started = MagicMock()
+        worker.error = MagicMock()
+
+        worker.run()
+
+        port_check.assert_called_once_with(64800)
+        worker.started.emit.assert_called_once()
+        worker.error.emit.assert_not_called()
 
     @patch('servers.mumble.server_controller.subprocess.Popen')
     @patch.object(_ServerStartWorker, '_detect_murmur_version', return_value=None)

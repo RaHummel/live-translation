@@ -5,12 +5,18 @@ from typing import Optional
 from PySide6.QtCore import QObject, Signal
 
 from config.model.config_models import UserConfig
-from core.factory import create_outputs, create_source_output, create_translator, validate_audio_config
+from core.factory import (
+    create_outputs,
+    create_source_output,
+    create_translator,
+    validate_audio_config,
+)
 from core.interfaces import LiveSoundOutput, SoundOutput
 from core.translation_callbacks import TranslationCallbacks
 from core.translation_runner import TranslationRunner
 from inputs.microphone import Microphone
 from servers.webrtc.transcript_hub import TranscriptHub
+from utils.audio_sample_rates import resolve_automatic_sample_rates
 
 LOGGER = logging.getLogger(__name__)
 
@@ -68,6 +74,7 @@ class TranslationController(QObject):
         lang_to_output: dict[str, SoundOutput] = {}
         source_output: LiveSoundOutput | None = None
         try:
+            config = resolve_automatic_sample_rates(config)
             provider = config.translator_settings.provider_settings()
             target_languages = provider.target_languages if provider is not None else {}
             original_only = validate_audio_config(config, target_languages)
@@ -88,7 +95,15 @@ class TranslationController(QObject):
                 target=self._run_service, daemon=True, name='TranslationServiceThread'
             )
             self.status_label_signal.emit('Status: Original audio' if original_only else 'Status: Running')
-            self.status_message_signal.emit('Translation service is now running!', 3000)
+            if config.automatic_sample_rates:
+                self.status_message_signal.emit(
+                    'Translation service is running. Automatic rates: '
+                    f'input {config.input_settings.input_sample_rate} Hz, '
+                    f'TTS output {config.output_settings.output_sample_rate} Hz.',
+                    5000,
+                )
+            else:
+                self.status_message_signal.emit('Translation service is now running!', 3000)
             self._translation_thread.start()
             LOGGER.info('Translation service thread started.')
 

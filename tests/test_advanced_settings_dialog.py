@@ -23,6 +23,7 @@ class TestAdvancedSettingsDialog(unittest.TestCase):
     @staticmethod
     def _custom_settings() -> AdvancedSettings:
         return AdvancedSettings(
+            automatic_sample_rates=False,
             input_sample_rate=48000,
             input_channels=2,
             output_sample_rate=8000,
@@ -49,6 +50,9 @@ class TestAdvancedSettingsDialog(unittest.TestCase):
 
         self.assertEqual(dialog.get_settings(), AdvancedSettings())
         self.assertTrue(dialog.include_source_audio.isChecked())
+        self.assertTrue(dialog.automatic_sample_rates.isChecked())
+        self.assertFalse(dialog.input_sample_rate.isEnabled())
+        self.assertFalse(dialog.output_sample_rate.isEnabled())
         self.assertEqual(
             (INPUT_SAMPLE_RATE, INPUT_CHANNELS, OUTPUT_SAMPLE_RATE, CHUNK_LEN),
             (
@@ -87,6 +91,19 @@ class TestAdvancedSettingsDialog(unittest.TestCase):
 
         self.assertEqual(rates, [8000, 16000])
 
+    def test_automatic_sample_rates_disable_fields_and_preserve_manual_values(self):
+        dialog = self._dialog(AdvancedSettings(input_sample_rate=48000, output_sample_rate=8000))
+
+        self.assertFalse(dialog.input_sample_rate.isEnabled())
+        self.assertFalse(dialog.output_sample_rate.isEnabled())
+        dialog.automatic_sample_rates.setChecked(False)
+
+        self.assertTrue(dialog.input_sample_rate.isEnabled())
+        self.assertTrue(dialog.output_sample_rate.isEnabled())
+        settings = dialog.get_settings()
+        self.assertFalse(settings.automatic_sample_rates)
+        self.assertEqual((settings.input_sample_rate, settings.output_sample_rate), (48000, 8000))
+
     def test_keeps_unsupported_configured_output_rate_selectable(self):
         settings = AdvancedSettings(output_sample_rate=24000)
 
@@ -114,6 +131,7 @@ class TestAdvancedSettingsDialog(unittest.TestCase):
 
         config = ConfigManager.create_user_config(
             {
+                'automatic_sample_rates': False,
                 'input_settings': {'input_sample_rate': 44100, 'input_channels': 2},
                 'output_settings': {'output_sample_rate': 8000, 'chunk_len': 2048, 'include_source_audio': False},
                 'translator_settings': {'segmentation': {'min_segment_words': 4}},
@@ -127,6 +145,7 @@ class TestAdvancedSettingsDialog(unittest.TestCase):
             (44100, 2, 8000, 2048),
         )
         self.assertEqual(settings.segmentation.min_segment_words, 4)
+        self.assertFalse(settings.automatic_sample_rates)
         self.assertIsNot(settings.segmentation, config.translator_settings.segmentation)
         self.assertFalse(settings.include_source_audio)
 

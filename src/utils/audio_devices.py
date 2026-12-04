@@ -1,4 +1,6 @@
 import logging
+import math
+import sys
 from typing import Literal, Mapping
 
 import sounddevice
@@ -36,8 +38,8 @@ def get_audio_device(device_index: int | None, kind: DeviceKind) -> Mapping:
     return device
 
 
-def list_audio_devices(kind: DeviceKind) -> list[Mapping]:
-    """Return devices supporting *kind*, including channel and host API metadata."""
+def list_audio_device_variants(kind: DeviceKind) -> list[Mapping]:
+    """Return every PortAudio endpoint for the requested direction."""
     channel_key = _channel_key(kind)
     host_apis = sounddevice.query_hostapis()
     devices: list[Mapping] = []
@@ -59,10 +61,42 @@ def list_audio_devices(kind: DeviceKind) -> list[Mapping]:
                 'index': index,
                 channel_key: channels,
                 'host_api_name': host_api_name,
+                'default_samplerate': device.get('default_samplerate'),
+                'default_low_latency': device.get(f'default_low_{kind}_latency'),
             }
         )
 
     return devices
+
+
+def list_audio_devices(kind: DeviceKind, group_host_apis: bool = True) -> list[Mapping]:
+    """Return selectable devices, optionally grouping Windows input endpoints by device name."""
+    devices = list_audio_device_variants(kind)
+    if kind != 'input' or sys.platform != 'win32' or not group_host_apis:
+        return [_selectable_device(device, kind) for device in devices]
+
+    def latency(device: Mapping) -> float:
+        value = device.get('default_low_latency')
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            return math.inf
+        return value
+
+    selected: dict[str, Mapping] = {}
+    for device in devices:
+        name = device['name']
+        current = selected.get(name)
+        if current is None or latency(device) < latency(current):
+            selected[name] = device
+    return [_selectable_device(device, kind) for device in selected.values()]
+
+
+def _selectable_device(device: Mapping, kind: DeviceKind) -> Mapping:
+    return {
+        'name': device['name'],
+        'index': device['index'],
+        _channel_key(kind): device[_channel_key(kind)],
+        'host_api_name': device['host_api_name'],
+    }
 
 
 PortAudioError = sounddevice.PortAudioError

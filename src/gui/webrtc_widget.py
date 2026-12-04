@@ -279,9 +279,13 @@ class WebRTCWidget(QWidget):
         self._installer = MediaMTXInstaller(self._install_dir)
         self._installer.progress.connect(lambda pct: self._install_btn.setText(f'Downloading… {pct}%'))
         self._install_thread = run_in_thread(
-            self, self._installer, self._installer.run, self._installer.finished, self._on_install_finished
+            self,
+            self._installer,
+            self._installer.run,
+            self._installer.finished,
+            self._on_install_finished,
+            self._on_install_thread_finished,
         )
-        self._install_thread.finished.connect(self._on_install_thread_finished)
 
     def _on_install_thread_finished(self):
         self.installing = False

@@ -16,13 +16,13 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
 from config.config_manager import ConfigManager
 from config.model.config_models import MumbleSettings
-from constants import MUMBLE_DEFAULT_PORT
 from constants.voices import TRANSLATOR
 from servers.mumble.installer import MumbleInstaller
 from servers.mumble.paths import find_murmur_binary, resolve_murmur_dir
@@ -63,7 +63,7 @@ class MumbleWidget(QWidget):
             mumble_settings (MumbleSettings): User specific Mumble settings.
         """
         self.mumble_ip.setText(mumble_settings.ip_address)
-        self.mumble_port.setText(str(mumble_settings.port))
+        self.mumble_port.setValue(mumble_settings.port)
         self.channel_mapping = mumble_settings.language_channel_mapping
         self._update_mapping_list_widget()
         self._custom_server_checkbox.setChecked(mumble_settings.use_custom_server)
@@ -78,7 +78,7 @@ class MumbleWidget(QWidget):
         use_custom_server = self.use_custom_server
         return MumbleSettings(
             ip_address=self.mumble_ip.text() if use_custom_server else 'localhost',
-            port=int(self.mumble_port.text()),
+            port=self.mumble_port.value(),
             language_channel_mapping=self.get_current_mappings(),
             use_custom_server=use_custom_server,
             superuser_password=superuser_password,
@@ -88,6 +88,7 @@ class MumbleWidget(QWidget):
         """Update button enabled states to reflect the current server state."""
         self._start_server_btn.setEnabled(not running)
         self._stop_server_btn.setEnabled(running)
+        self.mumble_port.setEnabled(not running)
         if running:
             self._set_status_label('Running', '#2ecc71', address=self._embedded_server_address())
         else:
@@ -98,12 +99,15 @@ class MumbleWidget(QWidget):
         lower = status.lower()
         if 'running' in lower:
             color = '#2ecc71'
+            self.mumble_port.setEnabled(False)
             address = self._embedded_server_address()
         elif 'error' in lower or 'stopped' in lower:
             color = '#e74c3c'
+            self.mumble_port.setEnabled(True)
             address = None
         else:
             color = '#f39c12'  # orange for transitional states (starting, stopping)
+            self.mumble_port.setEnabled(False)
             address = None
         self._set_status_label(status, color, address=address)
 
@@ -155,6 +159,17 @@ class MumbleWidget(QWidget):
         checkbox_row.addStretch()
         embedded_layout.addLayout(checkbox_row)
 
+        port_row = QHBoxLayout()
+        port_row.addWidget(QLabel('Mumble Server Port:'))
+        self.mumble_port = QSpinBox()
+        self.mumble_port.setRange(1, 65535)
+        self.mumble_port.setValue(self._mumble_settings.port)
+        self.mumble_port.setToolTip('Port used by the managed server or the configured custom server.')
+        self.mumble_port.setStatusTip('Choose the Mumble server port (default: 64738).')
+        port_row.addWidget(self.mumble_port)
+        port_row.addStretch()
+        embedded_layout.addLayout(port_row)
+
         # Server control buttons (only shown when binary is installed)
         server_control_row = QHBoxLayout()
         self._start_server_btn = QPushButton('Start Server')
@@ -195,12 +210,6 @@ class MumbleWidget(QWidget):
         self.mumble_ip.setStatusTip('Enter the IP address or hostname of the Mumble server.')
         self.mumble_ip.setToolTip('e.g. localhost or 192.168.178.100')
         mumble_layout.addRow('Mumble Server IP:', self.mumble_ip)
-
-        self.mumble_port = QLineEdit('64738')
-        self.mumble_port.setText(str(self._mumble_settings.port))
-        self.mumble_port.setStatusTip('Enter the port of the Mumble server.')
-        self.mumble_port.setToolTip('Default: 64738')
-        mumble_layout.addRow('Mumble Server Port:', self.mumble_port)
 
         main_layout.addWidget(self._manual_server_group)
 
@@ -251,6 +260,7 @@ class MumbleWidget(QWidget):
 
         # Connect signals — after all widgets are built
         self._custom_server_checkbox.toggled.connect(self._on_custom_server_toggled)
+        self.mumble_port.valueChanged.connect(self._update_firewall_button)
         self._install_btn.clicked.connect(self._on_install_clicked)
         self._firewall_btn.clicked.connect(self._on_firewall_clicked)
         self._start_server_btn.clicked.connect(self.start_server_requested.emit)
@@ -290,11 +300,11 @@ class MumbleWidget(QWidget):
         self._cleanup_pending = cleanup_pending
         self._update_install_button()
 
-    def _update_firewall_button(self):
+    def _update_firewall_button(self, _port: int | None = None):
         """Refresh the firewall button's text/enabled state (Windows only)."""
         if sys.platform != 'win32':
             return
-        if firewall_rules_exist(MUMBLE_DEFAULT_PORT):
+        if firewall_rules_exist(self.mumble_port.value()):
             self._firewall_btn.setText('Firewall rule added ✓')
             self._firewall_btn.setEnabled(False)
         else:
@@ -310,7 +320,7 @@ class MumbleWidget(QWidget):
 
     def _embedded_server_address(self) -> str:
         """Returns the host:port at which the local embedded Mumble server is reachable from other machines."""
-        return f'{self._get_local_ip()}:{MUMBLE_DEFAULT_PORT}'
+        return f'{self._get_local_ip()}:{self.mumble_port.value()}'
 
     def _set_status_label(self, status: str, color: str, address: str | None = None):
         """Render status label: 'Server Status:' in normal color, status value in given color."""
@@ -333,9 +343,13 @@ class MumbleWidget(QWidget):
         self._installer = MumbleInstaller(self._murmur_dir)
         self._installer.progress.connect(self._on_install_progress)
         self._install_thread = run_in_thread(
-            self, self._installer, self._installer.run, self._installer.finished, self._on_install_finished
+            self,
+            self._installer,
+            self._installer.run,
+            self._installer.finished,
+            self._on_install_finished,
+            self._on_install_thread_finished,
         )
-        self._install_thread.finished.connect(self._on_install_thread_finished)
 
     def _on_install_thread_finished(self):
         self.installing = False
@@ -349,7 +363,7 @@ class MumbleWidget(QWidget):
         self._firewall_btn.setEnabled(False)
         self._firewall_btn.setText('Adding…')
 
-        self._firewall_worker = FirewallRuleWorker(MUMBLE_DEFAULT_PORT)
+        self._firewall_worker = FirewallRuleWorker(self.mumble_port.value())
         self._firewall_thread = run_in_thread(
             self,
             self._firewall_worker,

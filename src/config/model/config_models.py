@@ -104,3 +104,4 @@ class UserConfig:
     output_settings: OutputSettings
     translator_settings: TranslatorSettings
     theme: str = 'light'
+    automatic_sample_rates: bool = True

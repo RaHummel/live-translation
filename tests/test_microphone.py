@@ -55,6 +55,17 @@ class TestMicrophone(unittest.IsolatedAsyncioTestCase):
 
         mock_stream.start.assert_called_once()
 
+    async def test_get_audio_stream_reports_device_and_rate_when_open_fails(self):
+        import sounddevice
+
+        self.mock_stream_class.return_value.start.side_effect = sounddevice.PortAudioError('Invalid sample rate')
+        generator = self.microphone.get_audio_stream(asyncio.Event())
+
+        with self.assertRaisesRegex(RuntimeError, 'default_mic.*16000 Hz'):
+            await generator.__anext__()
+
+        self.mock_stream_class.return_value.close.assert_called_once()
+
     def test_stop_audio_stream(self):
         mock_stream = MagicMock()
         self.microphone._audio_stream = mock_stream
@@ -97,6 +108,9 @@ class TestMicrophone(unittest.IsolatedAsyncioTestCase):
         expected = [{'name': 'mic1', 'index': 0, 'max_input_channels': 1}]
         with patch('inputs.microphone.list_audio_devices', return_value=expected):
             self.assertEqual(Microphone.list_input_devices(), expected)
+        with patch('inputs.microphone.list_audio_devices', return_value=expected) as list_devices:
+            Microphone.list_input_devices(group_host_apis=False)
+        list_devices.assert_called_once_with('input', group_host_apis=False)
 
     def test_rejects_more_channels_than_device_supports(self):
         self.input_settings.input_channels = 3

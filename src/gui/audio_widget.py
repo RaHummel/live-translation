@@ -1,4 +1,5 @@
 import logging
+import sys
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QFormLayout, QGroupBox, QStackedWidget, QVBoxLayout, QWidget
@@ -17,14 +18,28 @@ LOGGER = logging.getLogger(__name__)
 class AudioWidget(QWidget):
     """Audio tab: input device on top, output method with settings below."""
 
-    def __init__(self, input_settings: InputSettings, output_settings: OutputSettings, parent=None):
+    def __init__(
+        self,
+        input_settings: InputSettings,
+        output_settings: OutputSettings,
+        automatic_sample_rates: bool = True,
+        parent=None,
+    ):
         super().__init__(parent)
         self._input_settings = input_settings
         self._output_settings = output_settings
+        self._automatic_sample_rates = automatic_sample_rates
         self._setup_ui()
 
-    def update_settings(self, input_settings: InputSettings, output_settings: OutputSettings) -> None:
-        select_device_in_combo(self.input_device, input_settings.input_device_index, input_settings.input_device)
+    def update_settings(
+        self,
+        input_settings: InputSettings,
+        output_settings: OutputSettings,
+        automatic_sample_rates: bool | None = None,
+    ) -> None:
+        if automatic_sample_rates is not None:
+            self._automatic_sample_rates = automatic_sample_rates
+        self._refresh_input_devices(input_settings.input_device_index, input_settings.input_device)
         self._input_settings = input_settings
 
         if output_settings.output_method:
@@ -33,6 +48,24 @@ class AudioWidget(QWidget):
         self.webrtc_widget.update_settings(output_settings.webrtc_settings)
         self.speaker_widget.update_settings(output_settings.speaker_settings)
         self._output_settings = output_settings
+
+    def set_automatic_sample_rates(self, enabled: bool) -> None:
+        if self._automatic_sample_rates == enabled:
+            return
+        selected_index = self.input_device.currentData()
+        selected_name = self.input_device.currentText()
+        self._automatic_sample_rates = enabled
+        self._refresh_input_devices(selected_index, selected_name)
+
+    def _refresh_input_devices(self, selected_index: int | None, selected_name: str | None) -> None:
+        self.input_device.clear()
+        devices = Microphone.list_input_devices(group_host_apis=self._automatic_sample_rates)
+        for device in devices:
+            device_name = device['name']
+            if not self._automatic_sample_rates and sys.platform == 'win32' and device.get('host_api_name') is not None:
+                device_name += f' ({device["host_api_name"]})'
+            self.input_device.addItem(device_name, device['index'])
+        select_device_in_combo(self.input_device, selected_index, selected_name)
 
     def get_input_settings(self, input_sample_rate: int, input_channels: int) -> InputSettings:
         """Collects the input settings; sample rate and channels come from the advanced settings."""
@@ -100,15 +133,15 @@ class AudioWidget(QWidget):
         layout = self._form_layout(group)
 
         self.input_device = QComboBox()
-        for device in Microphone.list_input_devices():
-            device_name = device['name']
-            if device.get('host_api_name') is not None:
-                device_name += f' ({device["host_api_name"]})'
-            self.input_device.addItem(device_name, device['index'])
-        select_device_in_combo(
-            self.input_device, self._input_settings.input_device_index, self._input_settings.input_device
+        self._refresh_input_devices(
+            self._input_settings.input_device_index,
+            self._input_settings.input_device,
         )
-        tip_text = 'Select the input device for audio capture.'
+        tip_text = (
+            'Select the microphone. Windows host API duplicates are combined; automatic mode uses the '
+            'compatible host API with the lowest latency reported by PortAudio. Disable automatic sample rates '
+            'in Advanced Settings to select a Windows host API explicitly.'
+        )
         self.input_device.setStatusTip(tip_text)
         self.input_device.setToolTip(tip_text)
         layout.addRow('Input Device:', self.input_device)

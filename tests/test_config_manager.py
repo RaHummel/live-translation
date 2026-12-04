@@ -14,6 +14,7 @@ from config.model.config_models import (
     TranslatorSettings,
     UserConfig,
 )
+from constants import MUMBLE_DEFAULT_PORT
 
 
 class TestConfigManager(unittest.TestCase):
@@ -73,11 +74,14 @@ class TestConfigManager(unittest.TestCase):
         cm = ConfigManager()
         new_config = cm.config
         new_config.input_settings.input_device = 'new_mic'
+        new_config.automatic_sample_rates = False
 
         with tempfile.TemporaryDirectory() as directory:
             cm._config_path = Path(directory) / 'config.json'
             cm.store_config(new_config)
-            self.assertEqual(json.loads(cm._config_path.read_text())['input_settings']['input_device'], 'new_mic')
+            raw_config = json.loads(cm._config_path.read_text())
+            self.assertEqual(raw_config['input_settings']['input_device'], 'new_mic')
+            self.assertFalse(raw_config['automatic_sample_rates'])
 
     def test_create_user_config_defaults(self):
         config = ConfigManager.create_user_config({})
@@ -89,6 +93,26 @@ class TestConfigManager(unittest.TestCase):
         self.assertIsNotNone(config.translator_settings.aws_settings)
         self.assertIsNotNone(config.translator_settings.google_settings)
         self.assertEqual(config.output_settings.speaker_settings.language_channel_mapping, {})
+        self.assertEqual(config.output_settings.mumble_settings.port, MUMBLE_DEFAULT_PORT)
+        self.assertTrue(config.automatic_sample_rates)
+
+    def test_automatic_sample_rates_parsing(self):
+        self.assertFalse(ConfigManager.create_user_config({'automatic_sample_rates': False}).automatic_sample_rates)
+        self.assertTrue(ConfigManager.create_user_config({'automatic_sample_rates': True}).automatic_sample_rates)
+        with self.assertLogs('config.config_manager', level='WARNING'):
+            self.assertTrue(
+                ConfigManager.create_user_config({'automatic_sample_rates': 'false'}).automatic_sample_rates
+            )
+
+    def test_mumble_port_is_loaded_and_validated(self):
+        raw = {'output_settings': {'mumble_settings': {'port': 64800}}}
+        self.assertEqual(ConfigManager.create_user_config(raw).output_settings.mumble_settings.port, 64800)
+
+        for invalid_port in (0, 65536, '64800', True):
+            with self.subTest(port=invalid_port):
+                raw = {'output_settings': {'mumble_settings': {'port': invalid_port}}}
+                settings = ConfigManager.create_user_config(raw).output_settings.mumble_settings
+                self.assertEqual(settings.port, MUMBLE_DEFAULT_PORT)
 
     def test_parse_speaker_language_channel_mapping(self):
         config = ConfigManager.create_user_config(

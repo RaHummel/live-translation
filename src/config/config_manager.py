@@ -173,7 +173,17 @@ class ConfigManager:
             output_settings=ConfigManager._parse_output_settings(raw_config.get('output_settings', {})),
             translator_settings=ConfigManager._parse_translator_settings(raw_config.get('translator_settings', {})),
             theme=ConfigManager._parse_theme(raw_config.get('theme')),
+            automatic_sample_rates=ConfigManager._parse_automatic_sample_rates(
+                raw_config.get('automatic_sample_rates', True)
+            ),
         )
+
+    @staticmethod
+    def _parse_automatic_sample_rates(raw) -> bool:
+        if isinstance(raw, bool):
+            return raw
+        LOGGER.warning('Ignoring invalid automatic sample-rate option %r; enabling automatic selection.', raw)
+        return True
 
     @staticmethod
     def _parse_theme(raw) -> str:
@@ -217,6 +227,10 @@ class ConfigManager:
         speaker_channel_mapping = ConfigManager._parse_speaker_channel_mapping(
             raw_speaker.get('language_channel_mapping', {})
         )
+        mumble_port = raw_mumble.get('port', MUMBLE_DEFAULT_PORT)
+        if isinstance(mumble_port, bool) or not isinstance(mumble_port, int) or not 1 <= mumble_port <= 65535:
+            LOGGER.warning('Ignoring invalid Mumble port %r.', mumble_port)
+            mumble_port = MUMBLE_DEFAULT_PORT
         return OutputSettings(
             output_method=raw.get('output_method'),
             output_sample_rate=raw.get('output_sample_rate', OUTPUT_SAMPLE_RATE),
@@ -228,7 +242,7 @@ class ConfigManager:
             ),
             mumble_settings=MumbleSettings(
                 ip_address=raw_mumble.get('ip_address', 'localhost'),
-                port=raw_mumble.get('port', MUMBLE_DEFAULT_PORT),
+                port=mumble_port,
                 language_channel_mapping=raw_mumble.get('language_channel_mapping', {}),
                 use_custom_server=raw_mumble.get('use_custom_server', False),
                 superuser_password=raw_mumble.get('superuser_password', None),

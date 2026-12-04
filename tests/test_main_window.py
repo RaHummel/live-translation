@@ -55,6 +55,7 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
     def test_collect_uses_advanced_settings(self):
         window = self._window({})
         window._advanced_settings = AdvancedSettings(
+            automatic_sample_rates=False,
             input_sample_rate=48000,
             input_channels=2,
             output_sample_rate=8000,
@@ -69,7 +70,9 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
         self.assertEqual(config.input_settings.input_channels, 2)
         self.assertEqual(config.output_settings.output_sample_rate, 8000)
         self.assertEqual(config.output_settings.chunk_len, 512)
+        self.assertFalse(config.automatic_sample_rates)
         self.assertFalse(config.output_settings.include_source_audio)
+        self.assertFalse(config.automatic_sample_rates)
         self.assertEqual(config.translator_settings.segmentation.min_segment_words, 6)
         self.assertEqual(config.translator_settings.segmentation.max_segment_words, 18)
 

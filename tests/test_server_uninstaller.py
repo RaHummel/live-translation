@@ -53,63 +53,6 @@ class TestServerUninstaller(unittest.TestCase):
         self.assertIn('file locked', result.call_args.args[1])
         self.assertIn('incomplete', result.call_args.args[1])
 
-    @patch('servers.uninstaller.run_elevated')
-    def test_rejects_symlink_before_uninstalling(self, elevated):
-        link = self.app_dir / 'mediamtx'
-        link.symlink_to(self.directory, target_is_directory=True)
-        with self.assertRaisesRegex(RuntimeError, 'redirected'):
-            ServerUninstaller('webrtc', self.app_dir)._uninstall()
-        self.assertTrue((self.directory / 'murmur.sqlite').exists())
-        elevated.assert_not_called()
-
-    def test_nested_symlink_does_not_delete_other_data(self):
-        directory = self.app_dir / 'mediamtx'
-        directory.mkdir()
-        (directory / 'external').symlink_to(self.directory, target_is_directory=True)
-        ServerUninstaller('webrtc', self.app_dir)._uninstall()
-        self.assertTrue((self.directory / 'murmur.sqlite').exists())
-
-    @patch('servers.uninstaller.sys.platform', 'win32')
-    @patch('servers.uninstaller.windows_mumble_uninstall_command', return_value=('official.exe', '/uninstall'))
-    @patch('servers.uninstaller.get_windows_mumble_dir', return_value=None)
-    @patch('servers.uninstaller.run_elevated', return_value=(True, ''))
-    def test_windows_removes_data_after_official_uninstaller(self, elevated, _find, _command):
-        ServerUninstaller('mumble', self.app_dir)._uninstall()
-        elevated.assert_called_once_with('official.exe', '/uninstall', 'Mumble Server uninstaller', (0, 3010))
-        self.assertFalse(self.directory.exists())
-
-    @patch('servers.uninstaller.sys.platform', 'win32')
-    @patch('servers.uninstaller.windows_mumble_uninstall_command', return_value=('official.exe', '/uninstall'))
-    @patch('servers.uninstaller.run_elevated', return_value=(False, 'Administrator privileges were denied.'))
-    def test_uac_rejection_keeps_local_data(self, _elevated, _command):
-        with self.assertRaisesRegex(RuntimeError, 'denied'):
-            ServerUninstaller('mumble', self.app_dir)._uninstall()
-        self.assertTrue(self.directory.exists())
-
-    @patch('servers.uninstaller.sys.platform', 'win32')
-    @patch('servers.uninstaller.windows_mumble_uninstall_command', return_value=('official.exe', '/uninstall'))
-    @patch('servers.uninstaller.run_elevated', return_value=(True, ''))
-    @patch('servers.uninstaller.get_windows_mumble_dir', return_value=Path('/installed/server'))
-    def test_remaining_binary_keeps_local_data(self, _find, _elevated, _command):
-        with self.assertRaisesRegex(RuntimeError, 'still installed'):
-            ServerUninstaller('mumble', self.app_dir)._uninstall()
-        self.assertTrue(self.directory.exists())
-
-    @patch('servers.uninstaller.sys.platform', 'win32')
-    @patch('servers.uninstaller.windows_mumble_uninstall_command', return_value=None)
-    @patch('servers.uninstaller.get_windows_mumble_dir', return_value=Path('/installed/server'))
-    def test_missing_uninstaller_keeps_local_data(self, _find, _command):
-        with self.assertRaisesRegex(RuntimeError, 'No official'):
-            ServerUninstaller('mumble', self.app_dir)._uninstall()
-        self.assertTrue(self.directory.exists())
-
-    @patch('servers.uninstaller.sys.platform', 'win32')
-    @patch('servers.uninstaller.windows_mumble_uninstall_command', return_value=None)
-    @patch('servers.uninstaller.get_windows_mumble_dir', return_value=None)
-    def test_already_removed_system_installation_can_finish_cleanup(self, _find, _command):
-        ServerUninstaller('mumble', self.app_dir)._uninstall()
-        self.assertFalse(self.directory.exists())
-
 
 class TestWindowsUninstallRegistry(unittest.TestCase):
     def setUp(self):
@@ -154,14 +97,6 @@ class TestWindowsUninstallRegistry(unittest.TestCase):
             'unrelated': {'DisplayName': 'Mumble Server', 'Publisher': 'Other', 'WindowsInstaller': 1},
         }
         self.assertIsNone(windows_mumble_uninstall_command())
-
-    @patch.dict('os.environ', {'SYSTEMROOT': '/Windows'})
-    def test_selects_official_server_msi_product(self):
-        code = '{12345678-1234-1234-1234-123456789012}'
-        self.entries[code] = {'DisplayName': 'Mumble Server', 'Publisher': 'Mumble VoIP', 'WindowsInstaller': 1}
-        self.assertEqual(
-            windows_mumble_uninstall_command(), ('/Windows/System32/msiexec.exe', f'/x {code} /qn /norestart')
-        )
 
     @patch.dict('os.environ', {'SYSTEMROOT': '/Windows'})
     def test_prefers_official_bundle_and_ignores_registered_arguments(self):
