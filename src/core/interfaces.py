@@ -23,6 +23,11 @@ class SoundInput(ABC):
         """Monotonic start time of the last yielded chunk, if available."""
         return None
 
+    @property
+    def stt_chunk_bytes(self) -> int:
+        """Preferred chunk size in bytes for streaming STT, or 0 to forward chunks as-is."""
+        return 0
+
     @abstractmethod
     def get_audio_stream(self, shutdown_event: asyncio.Event) -> AsyncGenerator[bytes, None]:
         """Gets the audio stream from the input device.

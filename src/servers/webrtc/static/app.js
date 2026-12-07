@@ -6,8 +6,10 @@
   const MAX_TRANSCRIPT_LINES = 10;
   const ICE_GATHERING_TIMEOUT_MS = 2000;
   // Assumed delay between the server sending audio and the listener hearing it, until measured.
-  const DEFAULT_PLAYOUT_DELAY_MS = 150;
+  const DEFAULT_PLAYOUT_DELAY_MS = 40;
   const MAX_PLAYOUT_DELAY_MS = 2000;
+  const ORIGINAL_JITTER_BUFFER_MS = 20;
+  const TRANSLATION_JITTER_BUFFER_MS = 40;
   const STATS_POLL_MS = 2000;
 
   const el = {
@@ -200,13 +202,31 @@
     }
   }
 
+  function applyLatencyHint(receiver, targetMs) {
+    if (!receiver) return;
+    try {
+      if ('jitterBufferTarget' in receiver) {
+        receiver.jitterBufferTarget = targetMs;
+      } else if ('playoutDelayHint' in receiver) {
+        receiver.playoutDelayHint = targetMs / 1000;
+      }
+    } catch (e) {
+      /* browser rejected or does not support jitter buffer hinting */
+    }
+  }
+
   async function startAudio(code) {
     closePeer();
     const pc = new RTCPeerConnection({ iceServers: [] });
     state.pc = pc;
-    pc.addTransceiver('audio', { direction: 'recvonly' });
+    const jitterTargetMs = isOriginalAudio(code) ? ORIGINAL_JITTER_BUFFER_MS : TRANSLATION_JITTER_BUFFER_MS;
+    const transceiver = pc.addTransceiver('audio', { direction: 'recvonly' });
+    if (transceiver) {
+      applyLatencyHint(transceiver.receiver, jitterTargetMs);
+    }
 
     pc.ontrack = (event) => {
+      applyLatencyHint(event.receiver, jitterTargetMs);
       el.audio.srcObject = event.streams[0] || new MediaStream([event.track]);
       el.audio.play().catch(() => setStatus('Tap "Listen" to start audio', 'warn'));
     };

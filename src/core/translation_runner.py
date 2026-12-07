@@ -109,10 +109,22 @@ class TranslationRunner:
 
     async def _run_live_audio(self) -> None:
         self._sound_input.enable_live_audio()
-        source_queue: asyncio.Queue[tuple[float, bytes] | None] = asyncio.Queue(maxsize=5)
+        source_queue: asyncio.Queue[tuple[float, bytes] | None] = asyncio.Queue(maxsize=8)
         translation_queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=100)
+        stt_target_bytes = self._sound_input.stt_chunk_bytes
+
+        def enqueue_translation(pcm: bytes | None, at_end: bool = False) -> None:
+            if translation_queue.full():
+                translation_queue.get_nowait()
+                if at_end:
+                    LOGGER.warning('Transcription queue is full at capture end; discarded oldest audio.')
+                else:
+                    LOGGER.warning('Transcription queue is full; discarded oldest audio.')
+            translation_queue.put_nowait(pcm)
 
         async def capture() -> None:
+            stt_buffer = bytearray()
+            stt_buffer_started_at: float | None = None
             async for pcm in self._sound_input.get_audio_stream(self._shutdown_event):
                 if self._shutdown_event.is_set():
                     break
@@ -126,16 +138,23 @@ class TranslationRunner:
                     LOGGER.warning('Original audio queue is full; discarded oldest audio.')
                 source_queue.put_nowait((captured_at, pcm))
                 if self._translator is not None:
-                    if translation_queue.full():
-                        translation_queue.get_nowait()
-                        LOGGER.warning('Transcription queue is full; discarded oldest audio.')
-                    translation_queue.put_nowait(pcm)
+                    if stt_target_bytes > 0:
+                        if not stt_buffer:
+                            stt_buffer_started_at = time.monotonic()
+                        stt_buffer.extend(pcm)
+                        if len(stt_buffer) >= stt_target_bytes or (
+                            stt_buffer_started_at is not None and time.monotonic() - stt_buffer_started_at >= 0.12
+                        ):
+                            enqueue_translation(bytes(stt_buffer))
+                            stt_buffer.clear()
+                            stt_buffer_started_at = None
+                    else:
+                        enqueue_translation(pcm)
             await source_queue.put(None)
             if self._translator is not None:
-                if translation_queue.full():
-                    translation_queue.get_nowait()
-                    LOGGER.warning('Transcription queue is full at capture end; discarded oldest audio.')
-                translation_queue.put_nowait(None)
+                if stt_buffer:
+                    enqueue_translation(bytes(stt_buffer), at_end=True)
+                enqueue_translation(None, at_end=True)
 
         async def original_audio() -> None:
             while (item := await source_queue.get()) is not None:

@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import time
 from asyncio import AbstractEventLoop, Event
@@ -34,7 +35,7 @@ class Microphone(SoundInput):
                 f'Input device supports {self._input_device_info["max_input_channels"]} channels, '
                 f'but {self._input_settings.input_channels} were requested.'
             )
-        # Use ~100ms audio chunks to reduce end-of-utterance latency for streaming STT.
+        # Use ~100ms audio chunks by default for streaming STT; enable_live_audio() switches to 20ms.
         self._buffer_frames = int(self._input_settings.input_sample_rate / 10)
 
     async def get_audio_stream(self, shutdown_event: Event) -> AsyncGenerator[bytes, None]:
@@ -44,16 +45,7 @@ class Microphone(SoundInput):
             bytes: Audio data chunks.
         """
         self._loop = asyncio.get_running_loop()
-        self._audio_stream = sounddevice.RawInputStream(
-            dtype='int16',
-            channels=self._input_settings.input_channels,
-            samplerate=self._input_settings.input_sample_rate,
-            blocksize=self._buffer_frames,
-            device=self._input_device_info['index'],
-            callback=self._callback,
-        )
-
-        self._audio_stream.start()
+        self._audio_stream = self._start_input_stream()
 
         LOGGER.debug('Audio stream started with device: %s', self._input_device_info['name'])
 
@@ -71,6 +63,29 @@ class Microphone(SoundInput):
                     yield indata
         except asyncio.CancelledError:
             LOGGER.debug('Audio stream cancelled.')
+
+    def _start_input_stream(self) -> sounddevice.RawInputStream:
+        stream_kwargs = {
+            'dtype': 'int16',
+            'channels': self._input_settings.input_channels,
+            'samplerate': self._input_settings.input_sample_rate,
+            'blocksize': self._buffer_frames,
+            'device': self._input_device_info['index'],
+            'callback': self._callback,
+        }
+        stream = None
+        try:
+            stream = sounddevice.RawInputStream(**stream_kwargs, latency='low')
+            stream.start()
+            return stream
+        except sounddevice.PortAudioError as e:
+            LOGGER.warning('Low-latency microphone stream failed (%s); falling back to default latency.', e)
+            if stream is not None:
+                with contextlib.suppress(Exception):
+                    stream.close()
+            stream = sounddevice.RawInputStream(**stream_kwargs)
+            stream.start()
+            return stream
 
     def stop_audio_stream(self):
         """Stops and closes the sounddevice input stream."""
@@ -103,11 +118,18 @@ class Microphone(SoundInput):
 
     def enable_live_audio(self) -> None:
         self._live_audio = True
-        self._input_queue = asyncio.Queue(maxsize=5)
+        self._buffer_frames = max(1, int(self._input_settings.input_sample_rate / 50))
+        self._input_queue = asyncio.Queue(maxsize=8)
 
     @property
     def audio_capture_time(self) -> float | None:
         return self._capture_time
+
+    @property
+    def stt_chunk_bytes(self) -> int:
+        if not self._live_audio:
+            return 0
+        return int(self._input_settings.input_sample_rate / 10) * self._input_settings.input_channels * 2
 
     def _enqueue_live_audio(self, captured_at: float, data: bytes) -> None:
         if time.monotonic() - captured_at >= SOURCE_AUDIO_MAX_BUFFER_S:

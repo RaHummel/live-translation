@@ -105,17 +105,62 @@ class TestMicrophone(unittest.IsolatedAsyncioTestCase):
 
     def test_uses_100ms_input_buffer_for_lower_latency(self):
         self.assertEqual(self.microphone._buffer_frames, 1600)
+        self.assertEqual(self.microphone.stt_chunk_bytes, 0)
+
+    def test_enable_live_audio_uses_20ms_chunks_and_100ms_stt_batch_size(self):
+        self.microphone.enable_live_audio()
+        self.assertEqual(self.microphone._buffer_frames, 320)
+        self.assertEqual(self.microphone.stt_chunk_bytes, 3200)
+
+    async def test_uses_low_latency_stream_with_fallback(self):
+        import sounddevice
+
+        fallback_stream = MagicMock()
+        self.mock_stream_class.side_effect = [sounddevice.PortAudioError('unsupported'), fallback_stream]
+        shutdown_event = asyncio.Event()
+        await self.microphone._input_queue.put(b'\x01\x00' * 1600)
+        stream = self.microphone.get_audio_stream(shutdown_event)
+        with self.assertLogs('inputs.microphone', level='WARNING'):
+            self.assertEqual(await stream.__anext__(), b'\x01\x00' * 1600)
+        self.assertEqual(self.mock_stream_class.call_count, 2)
+        self.assertEqual(self.mock_stream_class.call_args_list[0].kwargs['latency'], 'low')
+        self.assertNotIn('latency', self.mock_stream_class.call_args_list[1].kwargs)
+        fallback_stream.start.assert_called_once()
+        await stream.aclose()
+        self.microphone.stop_audio_stream()
+
+    async def test_live_audio_uses_low_latency_stream_with_fallback(self):
+        import sounddevice
+
+        self.microphone.enable_live_audio()
+        fallback_stream = MagicMock()
+        self.mock_stream_class.side_effect = [sounddevice.PortAudioError('unsupported'), fallback_stream]
+        shutdown_event = asyncio.Event()
+        await self.microphone._input_queue.put((1.0, b'\x01\x00' * 320))
+        stream = self.microphone.get_audio_stream(shutdown_event)
+        with (
+            patch('inputs.microphone.time.monotonic', return_value=1.02),
+            self.assertLogs('inputs.microphone', level='WARNING'),
+        ):
+            self.assertEqual(await stream.__anext__(), b'\x01\x00' * 320)
+        self.assertEqual(self.mock_stream_class.call_count, 2)
+        self.assertEqual(self.mock_stream_class.call_args_list[0].kwargs['latency'], 'low')
+        self.assertNotIn('latency', self.mock_stream_class.call_args_list[1].kwargs)
+        fallback_stream.start.assert_called_once()
+        await stream.aclose()
+        self.microphone.stop_audio_stream()
 
     def test_live_capture_retains_latest_chunks_and_logs_overflow(self):
         self.microphone.enable_live_audio()
+        maxsize = self.microphone._input_queue.maxsize
         with patch('inputs.microphone.time.monotonic', return_value=1):
-            for _ in range(5):
-                self.microphone._enqueue_live_audio(0.9, b'\x01\x00' * 1600)
+            for _ in range(maxsize):
+                self.microphone._enqueue_live_audio(0.9, b'\x01\x00' * 320)
             with self.assertLogs('inputs.microphone', level='WARNING'):
-                self.microphone._enqueue_live_audio(0.9, b'\x02\x00' * 1600)
-        self.assertEqual(self.microphone._input_queue.qsize(), 5)
-        chunks = [self.microphone._input_queue.get_nowait() for _ in range(5)]
-        self.assertEqual(chunks[-1][1], b'\x02\x00' * 1600)
+                self.microphone._enqueue_live_audio(0.9, b'\x02\x00' * 320)
+        self.assertEqual(self.microphone._input_queue.qsize(), maxsize)
+        chunks = [self.microphone._input_queue.get_nowait() for _ in range(maxsize)]
+        self.assertEqual(chunks[-1][1], b'\x02\x00' * 320)
 
     async def test_live_capture_rejects_stale_pcm_and_exposes_capture_time(self):
         self.microphone.enable_live_audio()

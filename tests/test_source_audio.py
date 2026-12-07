@@ -285,10 +285,32 @@ class TestSourceAudioRunner(unittest.IsolatedAsyncioTestCase):
 
     async def test_capture_age_is_subtracted_from_sender_budget(self):
         source = LiveOutput()
-        mic = LiveInput([b'\x01\x00' * 1600], age=0.2)
+        mic = LiveInput([b'\x01\x00' * 320], age=0.05)
         await TranslationRunner(None, mic, {}, source)._run_translation()
         self.assertGreater(source.budgets[0], 0)
-        self.assertLessEqual(source.budgets[0] + 0.2, SOURCE_AUDIO_MAX_BUFFER_S)
+        self.assertLessEqual(source.budgets[0] + 0.05, SOURCE_AUDIO_MAX_BUFFER_S)
+
+    async def test_stt_batches_small_live_chunks_while_original_receives_each_chunk(self):
+        small_chunks = [bytes([i + 1, 0]) * 320 for i in range(6)]
+
+        class BatchedLiveInput(LiveInput):
+            @property
+            def stt_chunk_bytes(self):
+                return 3200
+
+        mic = BatchedLiveInput(small_chunks)
+        source = LiveOutput()
+        translator = MagicMock(spec=Translator)
+        received = []
+
+        async def translate(_outputs, stream, _shutdown):
+            async for pcm in stream:
+                received.append(pcm)
+
+        translator.start_translation = translate
+        await asyncio.wait_for(TranslationRunner(translator, mic, {}, source)._run_translation(), 1)
+        self.assertEqual(source.chunks, small_chunks)
+        self.assertEqual(received, [b''.join(small_chunks[:5]), small_chunks[5]])
 
     async def test_stale_audio_is_dropped_and_logged(self):
         source = LiveOutput()

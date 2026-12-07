@@ -107,13 +107,6 @@ class WebRTCWidget(QWidget):
         server_group = QGroupBox('WebRTC Server')
         server_layout = QVBoxLayout(server_group)
 
-        description = QLabel(
-            'Listeners in the same network open the web page in their browser, choose a language '
-            'and can listen to and read the live translation.'
-        )
-        description.setWordWrap(True)
-        server_layout.addWidget(description)
-
         install_row = QHBoxLayout()
         self._install_btn = QPushButton()
         self._install_btn.setToolTip('Download and install the MediaMTX WebRTC server locally.')
