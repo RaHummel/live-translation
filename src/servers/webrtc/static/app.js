@@ -197,7 +197,7 @@
       state.pc = null;
     }
     if (state.sessionUrl) {
-      fetch(state.sessionUrl, { method: 'DELETE' }).catch(() => {});
+      fetch(state.sessionUrl, { method: 'DELETE', keepalive: true }).catch(() => {});
       state.sessionUrl = null;
     }
   }

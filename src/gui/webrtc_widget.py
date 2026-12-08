@@ -24,7 +24,7 @@ from gui.qr_code_dialog import QrCodeDialog
 from servers.uninstaller import uninstall_pending_path
 from servers.webrtc.installer import MediaMTXInstaller
 from servers.webrtc.paths import find_mediamtx_binary, get_mediamtx_dir
-from servers.windows_firewall import FirewallRule, FirewallRuleWorker, firewall_rules_exist
+from servers.windows_firewall import FirewallCheckWorker, FirewallRule, FirewallRuleWorker
 from utils.network import get_local_ip, normalize_hostname
 from utils.qt_worker import run_in_thread
 
@@ -204,6 +204,7 @@ class WebRTCWidget(QWidget):
         self._qr_btn.clicked.connect(self._on_show_qr)
         self._web_port.editingFinished.connect(self._update_firewall_button)
 
+        self._firewall_check_generation = 0
         self._update_install_button()
         self._update_firewall_button()
         self._update_url_row()
@@ -249,8 +250,25 @@ class WebRTCWidget(QWidget):
     def _update_firewall_button(self):
         if sys.platform != 'win32':
             return
-        rules = webrtc_firewall_rules(self._web_port.value())
-        if firewall_rules_exist(self._web_port.value(), rules):
+        self._firewall_check_generation += 1
+        generation = self._firewall_check_generation
+        port = self._web_port.value()
+        rules = webrtc_firewall_rules(port)
+        self._firewall_btn.setEnabled(False)
+        self._firewall_btn.setText('Checking…')
+        self._firewall_check_worker = FirewallCheckWorker(port, rules=rules)
+        self._firewall_check_thread = run_in_thread(
+            self,
+            self._firewall_check_worker,
+            self._firewall_check_worker.run,
+            self._firewall_check_worker.finished,
+            lambda exists, gen=generation: self._on_firewall_check_finished(exists, gen),
+        )
+
+    def _on_firewall_check_finished(self, exists: bool, generation: int):
+        if generation != self._firewall_check_generation:
+            return
+        if exists:
             self._firewall_btn.setText('Firewall rules added ✓')
             self._firewall_btn.setEnabled(False)
         else:

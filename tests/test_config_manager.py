@@ -56,7 +56,7 @@ class TestConfigManager(unittest.TestCase):
         with patch('builtins.open', mock_open(read_data=json.dumps(fake_config))) as opened:
             config = cm.load_config('/tmp/other.json')
 
-        opened.assert_called_once_with('/tmp/other.json', 'r')
+        opened.assert_called_once_with('/tmp/other.json', 'r', encoding='utf-8')
         self.assertEqual(config.input_settings.input_device, 'mic2')
 
     def test_load_config_from_explicit_path_raises_instead_of_defaults(self):
@@ -192,3 +192,19 @@ class TestConfigManager(unittest.TestCase):
         stored = asdict(ConfigManager.create_user_config(raw))['output_settings']
         self.assertEqual(stored['webrtc_settings']['web_port'], 9001)
         self.assertEqual(stored['output_method'], 'webrtc')
+
+    def test_parse_language_settings_ignores_malformed_entries(self):
+        raw = {
+            'translator_settings': {
+                'aws_settings': {
+                    'target_languages': {
+                        'en-US': {'voice_id': 'Justin', 'engine': 'neural', 'show_transcript': True},
+                        'broken-no-voice': {'engine': 'standard'},
+                        'broken-type': 'not-a-dict',
+                    }
+                }
+            }
+        }
+        langs = ConfigManager.create_user_config(raw).translator_settings.aws_settings.target_languages
+        self.assertEqual(list(langs.keys()), ['en-US'])
+        self.assertEqual(langs['en-US'].voice_id, 'Justin')

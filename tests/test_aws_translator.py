@@ -95,6 +95,17 @@ class TestAWSTranslator(unittest.IsolatedAsyncioTestCase):
             OutputFormat='pcm',
         )
 
+    async def test_start_translation_propagates_task_exception(self):
+        self._mock_transcription_stream()
+        shutdown_event = asyncio.Event()
+
+        async def failing_mic():
+            raise RuntimeError('mic boom')
+            yield  # pragma: no cover
+
+        with self.assertRaisesRegex(RuntimeError, 'mic boom'):
+            await self.translator.start_translation({'en-US': SoundOutputStub()}, failing_mic(), shutdown_event)
+
     # -- TranscriptEventHandler --------------------------------------------------------------
 
     async def test_handler_routes_partial_and_final_results_to_pipeline(self):

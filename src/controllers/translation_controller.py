@@ -42,9 +42,12 @@ class TranslationController(QObject):
         self._transcript_hub: Optional[TranscriptHub] = None
         self._active = False
         self._stopping = False
+        self._finished = False
+        self._state_lock = threading.Lock()
 
     def is_active(self) -> bool:
-        return self._active
+        with self._state_lock:
+            return self._active
 
     def start_service(self, config: UserConfig, transcript_hub: Optional[TranscriptHub] = None):
         """Initializes and starts the translation service in a separate thread.
@@ -54,11 +57,13 @@ class TranslationController(QObject):
             transcript_hub: Optional hub that additionally receives the translated text
                 (used by the WebRTC output to show the translation in the web UI).
         """
-        if self._active:
-            raise RuntimeError('Audio service is already running or stopping.')
-        self._transcript_hub = transcript_hub
-        self._active = True
-        self._stopping = False
+        with self._state_lock:
+            if self._active:
+                raise RuntimeError('Audio service is already running or stopping.')
+            self._transcript_hub = transcript_hub
+            self._active = True
+            self._stopping = False
+            self._finished = False
         self.status_message_signal.emit('Translation service starting...', 3000)
         self.start_button_enabled.emit(False)
         self.stop_button_enabled.emit(True)
@@ -93,7 +98,9 @@ class TranslationController(QObject):
             LOGGER.info('Translation service thread started.')
 
         except Exception as e:
-            self._active = False
+            with self._state_lock:
+                self._active = False
+                self._transcript_hub = None
             for output in lang_to_output.values():
                 output.stop_audio_stream()
             if source_output is not None:
@@ -110,14 +117,17 @@ class TranslationController(QObject):
             assert self._translation is not None
             self._translation.run()
         finally:
-            if not self._stopping:
+            with self._state_lock:
+                should_finish = not self._stopping and self._active
+            if should_finish:
                 self._finish_service()
 
     def stop_service(self):
         """Initiates a non-blocking shutdown of the translation service."""
-        if self._stopping:
-            return
-        self._stopping = True
+        with self._state_lock:
+            if self._stopping:
+                return
+            self._stopping = True
         self.status_message_signal.emit('Translation service stopping...', 5000)
         self.start_button_enabled.emit(False)
         self.stop_button_enabled.emit(False)
@@ -130,7 +140,8 @@ class TranslationController(QObject):
     def _on_target_text(self, language: str, text: str, segment_id: Optional[int] = None) -> None:
         """Forwards translated text to the GUI and, if set, to the web UI transcript hub."""
         self.update_target_field_signal.emit(language, text)
-        hub = self._transcript_hub
+        with self._state_lock:
+            hub = self._transcript_hub
         if hub is not None:
             try:
                 hub.publish(language, text, segment_id)
@@ -147,20 +158,26 @@ class TranslationController(QObject):
                 if self._translation_thread.is_alive():
                     LOGGER.error('Audio service did not stop within the timeout.')
                     self.service_error.emit('Audio service did not stop. Settings remain locked until it exits.')
-                    self._stopping = False
+                    with self._state_lock:
+                        self._stopping = False
                     return
             except Exception as e:
                 LOGGER.error(f'Error during thread shutdown: {e}', exc_info=True)
                 self.service_error.emit(f'Failed to stop audio service: {e}')
-                self._stopping = False
+                with self._state_lock:
+                    self._stopping = False
                 return
 
         self._finish_service()
 
     def _finish_service(self) -> None:
-        self._active = False
-        self._stopping = False
-        self._transcript_hub = None
+        with self._state_lock:
+            if self._finished:
+                return
+            self._finished = True
+            self._active = False
+            self._stopping = False
+            self._transcript_hub = None
         LOGGER.info('Translation service stopped')
         self.status_label_signal.emit('Status: Stopped')
         self.status_message_signal.emit('Translation service stopped.', 3000)

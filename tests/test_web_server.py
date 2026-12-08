@@ -232,6 +232,16 @@ class TestWebUIServer(unittest.TestCase):
         response, _ = self._request('GET', '/events?lang=../etc')
         self.assertEqual(response.status, 400)
 
+    def test_invalid_content_length_returns_400(self):
+        response, _ = self._request(
+            'POST', '/whep/de-DE', body=b'v=0', headers={'Content-Type': 'application/sdp', 'Content-Length': 'abc'}
+        )
+        self.assertEqual(response.status, 400)
 
-if __name__ == '__main__':
-    unittest.main()
+        response, _ = self._request(
+            'PATCH',
+            '/whep-session/de-DE/whep/session-1',
+            body=b'ice',
+            headers={'Content-Type': 'application/trickle-ice-sdpfrag', 'Content-Length': 'invalid'},
+        )
+        self.assertEqual(response.status, 400)

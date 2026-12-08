@@ -83,7 +83,7 @@ class ConfigManager:
             UserConfig: The loaded configuration data.
         """
         if config_path is not None:
-            with open(config_path, 'r') as file:
+            with open(config_path, 'r', encoding='utf-8') as file:
                 raw = json.load(file)
             if not isinstance(raw, dict):
                 raise ValueError('The configuration file must contain a JSON object.')
@@ -91,7 +91,7 @@ class ConfigManager:
 
         raw_config = {}
         try:
-            with open(self._config_path, 'r') as file:
+            with open(self._config_path, 'r', encoding='utf-8') as file:
                 raw_config = json.load(file)
         except FileNotFoundError:
             LOGGER.debug('Using default settings')
@@ -280,14 +280,29 @@ class ConfigManager:
         Returns:
             dict[str, LanguageSettings]: The parsed language settings.
         """
-        return {
-            lang: LanguageSettings(
-                voice_id=val['voice_id'],
-                engine=val.get('engine', 'standard'),
-                show_transcript=val.get('show_transcript', False),
+        if not isinstance(raw, dict):
+            return {}
+        parsed: dict[str, LanguageSettings] = {}
+        for lang, val in raw.items():
+            if not isinstance(lang, str) or not isinstance(val, dict):
+                LOGGER.warning('Ignoring invalid language setting entry for %r.', lang)
+                continue
+            voice_id = val.get('voice_id')
+            if not isinstance(voice_id, str) or not voice_id:
+                LOGGER.warning('Ignoring language setting %r with missing or invalid voice_id.', lang)
+                continue
+            engine = val.get('engine', 'standard')
+            if not isinstance(engine, str):
+                engine = 'standard'
+            show_transcript = val.get('show_transcript', False)
+            if not isinstance(show_transcript, bool):
+                show_transcript = False
+            parsed[lang] = LanguageSettings(
+                voice_id=voice_id,
+                engine=engine,
+                show_transcript=show_transcript,
             )
-            for lang, val in raw.items()
-        }
+        return parsed
 
     @staticmethod
     def _parse_aws_settings(raw: dict) -> AWSSettings:

@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import queue
 import threading
@@ -30,6 +31,11 @@ class SpeakerRouter:
             language: queue.Queue(maxsize=64) for language in self._language_channel_mapping
         }
         self._pending: dict[str, bytearray] = {language: bytearray() for language in self._language_channel_mapping}
+        self._space_waiters: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
+        block_samples = self._output_settings.chunk_len * self._stream_channels
+        self._silence_bytes = b'\x00' * (block_samples * self._sample_width)
+        self._zero_samples = array('h', [0]) * block_samples
+        self._mix_buffer = array('h', [0]) * block_samples
         self._audio_stream: Optional[sounddevice.RawOutputStream] = None
         self._state_lock = threading.Lock()
         self._stopped = False
@@ -82,16 +88,35 @@ class SpeakerRouter:
                         break
             for pending in self._pending.values():
                 pending.clear()
+            for loop, event in list(self._space_waiters.values()):
+                if not loop.is_closed():
+                    with contextlib.suppress(RuntimeError):
+                        loop.call_soon_threadsafe(event.set)
+            self._space_waiters.clear()
             LOGGER.debug('Speaker router stopped.')
 
     async def _put_chunk(self, language: str, data: bytes) -> None:
         audio_queue = self._queues[language]
+        chunk = bytes(data)
         while not self._stopped:
             try:
-                audio_queue.put_nowait(bytes(data))
+                audio_queue.put_nowait(chunk)
                 return
             except queue.Full:
-                await asyncio.sleep(0.01)
+                loop = asyncio.get_running_loop()
+                event = asyncio.Event()
+                self._space_waiters[language] = (loop, event)
+                try:
+                    try:
+                        audio_queue.put_nowait(chunk)
+                        return
+                    except queue.Full:
+                        pass
+                    await asyncio.wait_for(event.wait(), timeout=0.1)
+                except asyncio.TimeoutError:
+                    pass
+                finally:
+                    self._space_waiters.pop(language, None)
 
     def _ensure_audio_stream_initialized(self) -> sounddevice.RawOutputStream:
         """Lazily create and start the shared multi-channel output stream."""
@@ -117,27 +142,55 @@ class SpeakerRouter:
 
         bytes_needed = frames * self._sample_width
         channels = self._stream_channels
-        # Interleaved frame buffer, initialized with silence (covers underruns).
-        output_samples = array('h', bytes(len(outdata)))
+        has_audio = False
+        output_samples: array[int] | None = None
+        output_view: memoryview | None = None
+
         for language, one_based_channel in self._language_channel_mapping.items():
             raw_pcm = self._take_bytes(language, bytes_needed)
-            if not raw_pcm:
+            aligned_len = len(raw_pcm) - (len(raw_pcm) % self._sample_width)
+            if aligned_len <= 0:
                 continue
-            samples = array('h')
-            samples.frombytes(raw_pcm[: len(raw_pcm) - (len(raw_pcm) % self._sample_width)])
+            if not has_audio:
+                has_audio = True
+                if len(outdata) == len(self._silence_bytes):
+                    self._mix_buffer[:] = self._zero_samples
+                    output_samples = self._mix_buffer
+                else:
+                    output_samples = array('h', b'\x00' * len(outdata))
+                output_view = memoryview(output_samples)
+
+            samples_view = memoryview(raw_pcm)[:aligned_len].cast('h')
             start = one_based_channel - 1
-            output_samples[start : start + len(samples) * channels : channels] = samples
-        outdata[:] = output_samples.tobytes()
+            assert output_view is not None
+            output_view[start : start + len(samples_view) * channels : channels] = samples_view
+
+        if not has_audio:
+            outdata[:] = self._silence_bytes if len(outdata) == len(self._silence_bytes) else b'\x00' * len(outdata)
+            return
+
+        assert output_samples is not None
+        outdata[:] = memoryview(output_samples).cast('B')
 
     def _take_bytes(self, language: str, count: int) -> bytes:
         pending = self._pending[language]
         audio_queue = self._queues[language]
+        popped = False
         while len(pending) < count:
             try:
                 pending.extend(audio_queue.get_nowait())
+                popped = True
             except queue.Empty:
                 break
 
+        if popped and (waiter := self._space_waiters.get(language)) is not None:
+            loop, event = waiter
+            if not loop.is_closed():
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(event.set)
+
+        if not pending:
+            return b''
         result = bytes(pending[:count])
         del pending[:count]
         return result

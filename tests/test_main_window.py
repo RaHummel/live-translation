@@ -37,6 +37,29 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+        # Firewall checks spawn netsh-backed QThreads for every window.
+        for target in (
+            'gui.mumble_widget.MumbleWidget._update_firewall_button',
+            'gui.webrtc_widget.WebRTCWidget._update_firewall_button',
+        ):
+            patcher = patch(target, return_value=None)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        # These tests cover window behavior, not the size of the voice catalog.
+        from constants.voices import TRANSLATOR
+
+        small_voice_catalog = {
+            provider: {
+                engine: {'en-US': voices['en-US'] if 'en-US' in voices else next(iter(voices.values()))}
+                for engine, voices in engines.items()
+            }
+            for provider, engines in TRANSLATOR.items()
+        }
+        voice_catalog_patch = patch('gui.base_translator_widget.TRANSLATOR', small_voice_catalog)
+        voice_catalog_patch.start()
+        self.addCleanup(voice_catalog_patch.stop)
+
     def _window(self, raw_config: dict):
         from gui.main_window import MainWindow
 

@@ -100,14 +100,25 @@ class ReleaseInstaller(QObject):
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
             tmp_path = Path(tmp.name)
 
-        def reporthook(block_num: int, block_size: int, file_size: int):
-            size = file_size if file_size > 0 else total_size
-            if size > 0:
-                pct = int(min(block_num * block_size, size) * 100 / size)
-                self.progress.emit(min(pct, 99))
+        req = urllib.request.Request(download_url, headers={'User-Agent': _USER_AGENT})
+        chunk_size = 64 * 1024
+        downloaded = 0
 
         try:
-            urllib.request.urlretrieve(download_url, tmp_path, reporthook=reporthook)
+            with urllib.request.urlopen(req, timeout=30) as resp, tmp_path.open('wb') as out:
+                if total_size <= 0:
+                    content_length = resp.headers.get('Content-Length')
+                    if content_length and content_length.isdigit():
+                        total_size = int(content_length)
+                while True:
+                    chunk = resp.read(chunk_size)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    downloaded += len(chunk)
+                    if total_size > 0:
+                        pct = int(min(downloaded, total_size) * 100 / total_size)
+                        self.progress.emit(min(pct, 99))
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise

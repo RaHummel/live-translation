@@ -104,7 +104,3 @@ class TestWebRTCServerController(unittest.TestCase):
         web_server.stop.assert_called_once()
         stopped.assert_called_once()
         self.assertFalse(self.controller.is_running())
-
-
-if __name__ == '__main__':
-    unittest.main()

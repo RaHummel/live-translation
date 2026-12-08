@@ -103,7 +103,3 @@ class TestWebRTCOutput(unittest.TestCase):
         self.output.stop_audio_stream()
         self.assertIsNone(self.output._thread)
         self.publisher.close.assert_called()
-
-
-if __name__ == '__main__':
-    unittest.main()

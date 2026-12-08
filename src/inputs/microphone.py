@@ -110,11 +110,15 @@ class Microphone(SoundInput):
             return
 
         data = bytes(indata)
-        if self._live_audio:
-            duration = len(data) / (2 * self._input_settings.input_sample_rate * self._input_settings.input_channels)
-            self._loop.call_soon_threadsafe(self._enqueue_live_audio, time.monotonic() - duration, data)
-        else:
-            self._loop.call_soon_threadsafe(self._enqueue_audio, data)
+        try:
+            if self._live_audio:
+                bytes_per_sec = 2 * self._input_settings.input_sample_rate * self._input_settings.input_channels
+                duration = len(data) / bytes_per_sec
+                self._loop.call_soon_threadsafe(self._enqueue_live_audio, time.monotonic() - duration, data)
+            else:
+                self._loop.call_soon_threadsafe(self._enqueue_audio, data)
+        except RuntimeError:
+            pass
 
     def enable_live_audio(self) -> None:
         self._live_audio = True

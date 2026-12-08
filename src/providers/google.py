@@ -8,10 +8,17 @@ from typing import AsyncGenerator, Dict, Optional
 
 import google.auth
 from google.api_core.client_options import ClientOptions
-from google.api_core.exceptions import InvalidArgument
+from google.api_core.exceptions import (
+    FailedPrecondition,
+    InvalidArgument,
+    NotFound,
+    PermissionDenied,
+    Unauthenticated,
+)
 from google.cloud import speech_v2 as speech
 from google.cloud import texttospeech, translate
 from google.cloud.speech_v2.types import cloud_speech
+from google.oauth2 import service_account
 
 from config.model.config_models import GoogleSettings, InputSettings, OutputSettings, SegmentationSettings
 from constants.cloud import GOOGLE_STT_REGIONS
@@ -40,9 +47,15 @@ class GoogleTranslator(PipelineTranslator):
         self._google_settings = google_settings
         self._input_settings = input_settings
 
+        self._credentials: Optional[service_account.Credentials] = None
         if google_settings.credentials_path and os.path.exists(google_settings.credentials_path):
-            os.environ['GOOGLE_APPLICATION_CREDENTIALS'] = google_settings.credentials_path
-            LOGGER.debug(f'Set GOOGLE_APPLICATION_CREDENTIALS to {google_settings.credentials_path}')
+            try:
+                self._credentials = service_account.Credentials.from_service_account_file(
+                    google_settings.credentials_path
+                )
+                LOGGER.debug('Loaded Google credentials from %s', google_settings.credentials_path)
+            except Exception as e:
+                LOGGER.warning('Failed to load Google credentials from %s: %s', google_settings.credentials_path, e)
 
         self._project_id = self._resolve_project_id(google_settings.credentials_path)
 
@@ -65,9 +78,10 @@ class GoogleTranslator(PipelineTranslator):
             # Chirp models require regional endpoints
             region = self._google_settings.region
             client_options = ClientOptions(api_endpoint=f'{region}-speech.googleapis.com')
-            self._speech_client = speech.SpeechAsyncClient(client_options=client_options)
-            self._translate_client = translate.TranslationServiceAsyncClient()
-            self._tts_client = texttospeech.TextToSpeechAsyncClient()
+            client_kwargs: dict = {'credentials': self._credentials} if self._credentials is not None else {}
+            self._speech_client = speech.SpeechAsyncClient(client_options=client_options, **client_kwargs)
+            self._translate_client = translate.TranslationServiceAsyncClient(**client_kwargs)
+            self._tts_client = texttospeech.TextToSpeechAsyncClient(**client_kwargs)
 
             self._pipeline.start()
 
@@ -76,7 +90,7 @@ class GoogleTranslator(PipelineTranslator):
             stt_task = asyncio.create_task(self._run_streaming_recognition(mic_stream, shutdown_event))
             shutdown_wait_task = asyncio.create_task(shutdown_event.wait())
 
-            _done, pending = await asyncio.wait(
+            done, pending = await asyncio.wait(
                 [stt_task, shutdown_wait_task],
                 return_when=asyncio.FIRST_COMPLETED,
             )
@@ -84,12 +98,29 @@ class GoogleTranslator(PipelineTranslator):
             for task in pending:
                 task.cancel()
 
+            for task in done:
+                if not task.cancelled():
+                    exc = task.exception()
+                    if exc is not None:
+                        raise exc
+
         except asyncio.CancelledError:
             LOGGER.debug('Translation process was cancelled.')
         except Exception as e:
             LOGGER.error(f'An unexpected error occurred during Google translation: {e}', exc_info=True)
+            raise
         finally:
             await self._pipeline.stop()
+            for client in (self._speech_client, self._translate_client, self._tts_client):
+                transport = getattr(client, 'transport', None)
+                close = getattr(transport, 'close', None)
+                if callable(close):
+                    try:
+                        result = close()
+                        if asyncio.iscoroutine(result):
+                            await result
+                    except Exception as e:
+                        LOGGER.debug('Error closing Google client transport: %s', e)
             self._speech_client = None
             self._translate_client = None
             self._tts_client = None
@@ -133,9 +164,13 @@ class GoogleTranslator(PipelineTranslator):
         finally:
             LOGGER.debug('Google STT request generator finished.')
 
+    _PERMANENT_STT_ERRORS = (PermissionDenied, Unauthenticated, InvalidArgument, NotFound, FailedPrecondition)
+
     async def _run_streaming_recognition(self, mic_stream: AsyncGenerator[bytes, None], shutdown_event: asyncio.Event):
         """Runs the Google Cloud Speech-to-Text streaming recognition in a continuous loop."""
+        backoff_s = 0.1
         while not shutdown_event.is_set():
+            requests = None
             try:
                 if not self._project_id:
                     LOGGER.error('Google Project ID is missing. Speech V2 requires a project ID.')
@@ -176,6 +211,7 @@ class GoogleTranslator(PipelineTranslator):
                 LOGGER.debug('streaming_recognize call successful, awaiting responses...')
 
                 async for response in responses:
+                    backoff_s = 0.1
                     self._handle_stt_response(response)
                     # Yield control to allow other tasks to run
                     await asyncio.sleep(0)
@@ -183,16 +219,27 @@ class GoogleTranslator(PipelineTranslator):
             except asyncio.CancelledError:
                 LOGGER.debug('STT streaming task cancelled.')
                 break
+            except self._PERMANENT_STT_ERRORS as e:
+                LOGGER.error(f'Permanent Google STT error: {e}', exc_info=True)
+                raise
             except Exception as e:
                 error_str = str(e)
                 if 'RPC already finished' in error_str:
                     LOGGER.debug('STT stream closed by server (normal for short model), restarting...')
+                    backoff_s = 0.1
                 elif 'Max duration' in error_str or 'ABORTED' in error_str:
                     LOGGER.debug('STT stream hit 5-minute server limit, restarting...')
+                    backoff_s = 0.1
                 else:
                     LOGGER.error(f'Error in Google STT streaming: {e}', exc_info=True)
-                await asyncio.sleep(0.1)
+                    backoff_s = min(backoff_s * 2, 5.0)
+                await asyncio.sleep(backoff_s)
             finally:
+                if requests is not None:
+                    try:
+                        await requests.aclose()
+                    except Exception as e:
+                        LOGGER.debug('Error closing STT request generator: %s', e)
                 LOGGER.debug('Google STT streaming recognition stream session finished.')
 
     def _handle_stt_response(self, response) -> None:
@@ -272,7 +319,15 @@ class GoogleTranslator(PipelineTranslator):
             LOGGER.debug(f'Could not determine project_id from google.auth: {e}')
             return None
 
+    _TRANSLATE_LANGUAGE_MAP = {
+        'cmn-CN': 'zh-CN',
+        'cmn-TW': 'zh-TW',
+        'yue-HK': 'zh-HK',
+    }
+
     @staticmethod
     def _normalize_language_code(language_code: str) -> str:
-        """Maps locale-like codes to a broadly supported base language for Google Translate."""
+        """Maps locale-like codes to a broadly supported language code for Google Translate."""
+        if language_code in GoogleTranslator._TRANSLATE_LANGUAGE_MAP:
+            return GoogleTranslator._TRANSLATE_LANGUAGE_MAP[language_code]
         return language_code.split('-')[0]

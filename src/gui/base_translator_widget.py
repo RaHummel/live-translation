@@ -1,3 +1,4 @@
+import contextlib
 import logging
 from abc import abstractmethod
 from collections.abc import Callable
@@ -60,7 +61,10 @@ class BaseTranslatorProviderWidget(QWidget, Generic[SettingsT]):
         self.target_lang_containers: Dict[str, QWidget] = {}
         self.language_engines_state: Dict[str, str] = {}
         self.language_voices_state: Dict[str, str] = {}
-        self._highlight_timer: QTimer | None = None
+        self._highlighted_container: QWidget | None = None
+        self._highlight_timer = QTimer(self)
+        self._highlight_timer.setSingleShot(True)
+        self._highlight_timer.timeout.connect(self._clear_highlight)
 
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
@@ -394,15 +398,18 @@ class BaseTranslatorProviderWidget(QWidget, Generic[SettingsT]):
 
     def _highlight_container(self, container: QWidget) -> None:
         """Briefly highlights *container* so the scrolled-to result is visually noticeable."""
-        if self._highlight_timer is not None:
-            self._highlight_timer.stop()
+        self._highlight_timer.stop()
+        self._clear_highlight()
 
         container.setStyleSheet('background-color: rgba(0, 102, 204, 90); border-radius: 4px;')
-
-        self._highlight_timer = QTimer(self)
-        self._highlight_timer.setSingleShot(True)
-        self._highlight_timer.timeout.connect(lambda: container.setStyleSheet(''))
+        self._highlighted_container = container
         self._highlight_timer.start(1000)
+
+    def _clear_highlight(self) -> None:
+        if self._highlighted_container is not None:
+            with contextlib.suppress(RuntimeError):
+                self._highlighted_container.setStyleSheet('')
+            self._highlighted_container = None
 
     def _update_voice_selector(self, voice_selector: QComboBox, lang: str, has_voices: bool, checked: bool) -> None:
         voice_selector.setEnabled(checked and lang != self.source_language() and has_voices)

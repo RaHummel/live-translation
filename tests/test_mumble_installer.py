@@ -61,7 +61,3 @@ class TestMumbleInstallerAssetSelection(unittest.TestCase):
 
         self.assertIs(self.installer._fetch_latest_release(), latest)
         fetch_releases.assert_called_once_with()
-
-
-if __name__ == '__main__':
-    unittest.main()

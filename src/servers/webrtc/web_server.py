@@ -80,8 +80,8 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self.send_error(404, 'Unknown channel')
             return
 
-        length = int(self.headers.get('Content-Length', '0') or 0)
-        if length <= 0 or length > _MAX_SDP_BYTES:
+        length = self._parse_content_length()
+        if length is None or length <= 0 or length > _MAX_SDP_BYTES:
             self.send_error(400, 'Invalid SDP offer')
             return
         offer = self.rfile.read(length)
@@ -180,14 +180,24 @@ class _RequestHandler(BaseHTTPRequestHandler):
         data = json.dumps(payload, ensure_ascii=False)
         self.wfile.write(f'data: {data}\n\n'.encode('utf-8'))
 
+    def _parse_content_length(self) -> int | None:
+        raw = self.headers.get('Content-Length')
+        if not raw:
+            return 0
+        try:
+            length = int(raw)
+        except ValueError:
+            return None
+        return length if length >= 0 else None
+
     def _proxy_session(self, method: str):
         path = urlsplit(self.path).path
         if not path.startswith(_SESSION_PREFIX + '/'):
             self.send_error(404)
             return
         upstream_path = path[len(_SESSION_PREFIX) :]
-        length = int(self.headers.get('Content-Length', '0') or 0)
-        if length > _MAX_SDP_BYTES:
+        length = self._parse_content_length()
+        if length is None or length > _MAX_SDP_BYTES:
             self.send_error(400)
             return
         body = self.rfile.read(length) if length > 0 else b''

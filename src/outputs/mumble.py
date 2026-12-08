@@ -50,10 +50,9 @@ class MumbleClient(LiveSoundOutput):
             LOGGER.error('Failed to connect to Mumble server')
             self.stop_audio_stream()
             raise ConnectionError(
-                """Could not connect to Mumble server at {self._output_settings.mumble_settings.ip_address}:
-                {self._output_settings.mumble_settings.port}. Please check your configuration and ensure 
-                the server is reachable.
-                """
+                f'Could not connect to Mumble server at {self._output_settings.mumble_settings.ip_address}:'
+                f'{self._output_settings.mumble_settings.port}. Please check your configuration and ensure '
+                'the server is reachable.'
             )
 
         LOGGER.debug('Mumble client connected and ready')

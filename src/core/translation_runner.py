@@ -73,11 +73,17 @@ class TranslationRunner:
         LOGGER.info('Stopping the translation process...')
         self._stop_requested.set()
         if self._loop and self._loop.is_running():
-            self._loop.call_soon_threadsafe(self._shutdown_event.set)
+            try:
+                self._loop.call_soon_threadsafe(self._shutdown_event.set)
+            except RuntimeError:
+                LOGGER.warning('Cannot stop translation: Loop is closed.')
+                return
             LOGGER.debug('Cancellation scheduled for the main task.')
 
-            future = asyncio.run_coroutine_threadsafe(self._wait_for_main_task(TranslationRunner.timeout), self._loop)
             try:
+                future = asyncio.run_coroutine_threadsafe(
+                    self._wait_for_main_task(TranslationRunner.timeout), self._loop
+                )
                 future.result(TranslationRunner.timeout + 1)
             except Exception as e:
                 LOGGER.warning(f'Exception while waiting for main task: {e}')
@@ -88,6 +94,7 @@ class TranslationRunner:
         """Single async entry point: runs the full translation pipeline and cleans up on exit."""
         self._main_task = asyncio.current_task()
         LOGGER.info('Translation process started.')
+        exc_raised = False
         try:
             if self._shutdown_event.is_set():
                 return
@@ -104,8 +111,17 @@ class TranslationRunner:
             LOGGER.info('Translation process completed successfully.')
         except asyncio.CancelledError:
             LOGGER.debug('Main translation task was cancelled.')
+        except BaseException:
+            exc_raised = True
+            raise
         finally:
-            self._clean_up()
+            try:
+                self._clean_up()
+            except Exception as cleanup_error:
+                if exc_raised or self._stop_requested.is_set():
+                    LOGGER.warning('Cleanup error during shutdown: %s', cleanup_error)
+                else:
+                    raise
 
     async def _run_live_audio(self) -> None:
         self._sound_input.enable_live_audio()
@@ -171,10 +187,12 @@ class TranslationRunner:
                 yield pcm
 
         capture_task = asyncio.create_task(capture(), name='OriginalAudioCapture')
+        playback_task = asyncio.create_task(original_audio(), name='OriginalAudioPlayback')
+        shutdown_wait_task = asyncio.create_task(self._shutdown_event.wait(), name='OriginalAudioShutdown')
         tasks = [
             capture_task,
-            asyncio.create_task(original_audio(), name='OriginalAudioPlayback'),
-            asyncio.create_task(self._shutdown_event.wait(), name='OriginalAudioShutdown'),
+            playback_task,
+            shutdown_wait_task,
         ]
         if self._translator is not None:
             translation_task = asyncio.create_task(
@@ -194,7 +212,12 @@ class TranslationRunner:
                     task.result()
                 if translation_task in done and not self._shutdown_event.is_set() and not capture_task.done():
                     raise RuntimeError('Translation provider stopped while microphone audio was still running.')
-                if any(task is not capture_task for task in done):
+                if shutdown_wait_task in done:
+                    break
+                if translation_task is not None:
+                    if translation_task in done:
+                        break
+                elif playback_task in done:
                     break
         finally:
             self._shutdown_event.set()

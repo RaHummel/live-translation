@@ -3,7 +3,12 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from servers import windows_firewall
-from servers.windows_firewall import FirewallRule, add_firewall_rules_elevated, firewall_rules_exist
+from servers.windows_firewall import (
+    FirewallCheckWorker,
+    FirewallRule,
+    add_firewall_rules_elevated,
+    firewall_rules_exist,
+)
 
 
 def _mock_ctypes() -> MagicMock:
@@ -177,3 +182,28 @@ class TestCustomFirewallRules(unittest.TestCase):
         self.assertTrue(success)
         self.assertIn('name="Web TCP 8080" dir=in action=allow protocol=TCP localport=8080', captured['params'])
         self.assertIn('name="ICE UDP 8189" dir=in action=allow protocol=UDP localport=8189', captured['params'])
+
+
+class TestFirewallCheckWorker(unittest.TestCase):
+    @patch('servers.windows_firewall.firewall_rules_exist', return_value=True)
+    def test_emits_true_when_rules_exist(self, mock_exists):
+        rules = [FirewallRule('Web TCP 8080', 'TCP', 8080)]
+        worker = FirewallCheckWorker(8080, rules=rules)
+        results = []
+        worker.finished.connect(results.append)
+
+        worker.run()
+
+        mock_exists.assert_called_once_with(8080, rules)
+        self.assertEqual(results, [True])
+
+    @patch('servers.windows_firewall.firewall_rules_exist', return_value=False)
+    def test_emits_false_when_rules_missing(self, mock_exists):
+        worker = FirewallCheckWorker(64738)
+        results = []
+        worker.finished.connect(results.append)
+
+        worker.run()
+
+        mock_exists.assert_called_once_with(64738, None)
+        self.assertEqual(results, [False])

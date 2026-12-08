@@ -89,12 +89,14 @@ class WebRTCOutput(LiveSoundOutput):
     def stop_audio_stream(self) -> None:
         """Stops the sender thread and tears down the RTSP session."""
         self._stop_event.set()
-        self._publisher.close()
         if self._thread is not None:
             self._thread.join(timeout=6)
             if self._thread.is_alive():
+                self._publisher.close()
                 raise RuntimeError(f'WebRTC sender for {self._language} did not stop.')
             self._thread = None
+        else:
+            self._publisher.close()
         with self._buffer_lock:
             self._discard_buffer_bytes(len(self._buffer))
             self._live_chunks.clear()
@@ -217,7 +219,8 @@ class WebRTCOutput(LiveSoundOutput):
                 was_speaking = self._send_frame(was_speaking)
                 self._publisher.drain_incoming()
             except Exception as e:
-                LOGGER.error('WebRTC output for %s lost connection: %s', self._language, e)
+                if not self._stop_event.is_set():
+                    LOGGER.error('WebRTC output for %s lost connection: %s', self._language, e)
                 self._publisher.close()
                 continue
 

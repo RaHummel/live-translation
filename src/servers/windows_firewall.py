@@ -171,3 +171,23 @@ class FirewallRuleWorker(QObject):
         """Add the firewall rules. Run in a worker thread (blocks until the elevated process exits)."""
         success, error_msg = add_firewall_rules_elevated(self._port, self._rules)
         self.finished.emit(success, error_msg)
+
+
+class FirewallCheckWorker(QObject):
+    """Runs in a QThread: checks whether Windows Firewall inbound rules exist.
+
+    Signals:
+        finished (bool): True if all rules exist, False otherwise.
+    """
+
+    finished = Signal(bool)
+
+    def __init__(self, port: int, parent=None, rules: list[FirewallRule] | None = None):
+        super().__init__(parent)
+        self._port = port
+        self._rules = rules
+
+    def run(self):
+        """Check whether the firewall rules exist. Run in a worker thread."""
+        exists = firewall_rules_exist(self._port, self._rules)
+        self.finished.emit(exists)

@@ -158,7 +158,3 @@ class TestRtspOpusPublisher(unittest.TestCase):
         publisher = RtspOpusPublisher('127.0.0.1', 1, 'de-DE')
         with self.assertRaises(ConnectionError):
             publisher.send_opus(b'x', 0)
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -27,7 +28,7 @@ from constants.voices import TRANSLATOR
 from servers.mumble.installer import MumbleInstaller
 from servers.mumble.paths import find_murmur_binary, resolve_murmur_dir
 from servers.uninstaller import uninstall_pending_path
-from servers.windows_firewall import FirewallRuleWorker, firewall_rules_exist
+from servers.windows_firewall import FirewallCheckWorker, FirewallRuleWorker
 from utils.language_names import display_name, sorted_by_display_name
 from utils.network import get_local_ip
 from utils.qt_worker import run_in_thread
@@ -63,7 +64,7 @@ class MumbleWidget(QWidget):
             mumble_settings (MumbleSettings): User specific Mumble settings.
         """
         self.mumble_ip.setText(mumble_settings.ip_address)
-        self.mumble_port.setText(str(mumble_settings.port))
+        self.mumble_port.setValue(mumble_settings.port)
         self.channel_mapping = mumble_settings.language_channel_mapping
         self._update_mapping_list_widget()
         self._custom_server_checkbox.setChecked(mumble_settings.use_custom_server)
@@ -78,7 +79,7 @@ class MumbleWidget(QWidget):
         use_custom_server = self.use_custom_server
         return MumbleSettings(
             ip_address=self.mumble_ip.text() if use_custom_server else 'localhost',
-            port=int(self.mumble_port.text()),
+            port=self.mumble_port.value(),
             language_channel_mapping=self.get_current_mappings(),
             use_custom_server=use_custom_server,
             superuser_password=superuser_password,
@@ -176,6 +177,7 @@ class MumbleWidget(QWidget):
 
         embedded_layout.addStretch()
 
+        self._firewall_check_generation = 0
         self._update_install_button()
         self._update_firewall_button()
 
@@ -196,8 +198,9 @@ class MumbleWidget(QWidget):
         self.mumble_ip.setToolTip('e.g. localhost or 192.168.178.100')
         mumble_layout.addRow('Mumble Server IP:', self.mumble_ip)
 
-        self.mumble_port = QLineEdit('64738')
-        self.mumble_port.setText(str(self._mumble_settings.port))
+        self.mumble_port = QSpinBox()
+        self.mumble_port.setRange(1, 65535)
+        self.mumble_port.setValue(self._mumble_settings.port)
         self.mumble_port.setStatusTip('Enter the port of the Mumble server.')
         self.mumble_port.setToolTip('Default: 64738')
         mumble_layout.addRow('Mumble Server Port:', self.mumble_port)
@@ -294,7 +297,23 @@ class MumbleWidget(QWidget):
         """Refresh the firewall button's text/enabled state (Windows only)."""
         if sys.platform != 'win32':
             return
-        if firewall_rules_exist(MUMBLE_DEFAULT_PORT):
+        self._firewall_check_generation += 1
+        generation = self._firewall_check_generation
+        self._firewall_btn.setEnabled(False)
+        self._firewall_btn.setText('Checking…')
+        self._firewall_check_worker = FirewallCheckWorker(MUMBLE_DEFAULT_PORT)
+        self._firewall_check_thread = run_in_thread(
+            self,
+            self._firewall_check_worker,
+            self._firewall_check_worker.run,
+            self._firewall_check_worker.finished,
+            lambda exists, gen=generation: self._on_firewall_check_finished(exists, gen),
+        )
+
+    def _on_firewall_check_finished(self, exists: bool, generation: int):
+        if generation != self._firewall_check_generation:
+            return
+        if exists:
             self._firewall_btn.setText('Firewall rule added ✓')
             self._firewall_btn.setEnabled(False)
         else:

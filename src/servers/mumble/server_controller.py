@@ -199,9 +199,11 @@ class MumbleServerController(ProcessServerController):
         self._channel_generation += 1
         if self._cancel_start():
             self.status_changed.emit('Stopping Mumble server…')
-        if self._channel_manager is not None:
-            self._channel_manager.disconnect()
+        with self._channel_state_lock:
+            manager = self._channel_manager
             self._channel_manager = None
+        if manager is not None:
+            manager.disconnect()
 
         if not self.is_running():
             LOGGER.debug('Mumble Server not running, nothing to stop.')
@@ -299,7 +301,8 @@ class MumbleServerController(ProcessServerController):
                 if generation != self._channel_generation:
                     return
                 if track_for_cancellation:
-                    self._channel_manager = manager
+                    with self._channel_state_lock:
+                        self._channel_manager = manager
                 action(manager)
                 if on_success is not None and generation == self._channel_generation:
                     on_success()
@@ -308,9 +311,15 @@ class MumbleServerController(ProcessServerController):
                 if on_error is not None and generation == self._channel_generation:
                     on_error(str(e))
             finally:
-                if track_for_cancellation and self._channel_manager is manager:
-                    self._channel_manager = None
-                manager.disconnect()
+                should_disconnect = True
+                if track_for_cancellation:
+                    with self._channel_state_lock:
+                        if self._channel_manager is manager:
+                            self._channel_manager = None
+                        else:
+                            should_disconnect = False
+                if should_disconnect:
+                    manager.disconnect()
 
         def _run():
             try:

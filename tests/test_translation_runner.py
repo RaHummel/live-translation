@@ -112,3 +112,39 @@ class TestTranslation(unittest.IsolatedAsyncioTestCase):
         self.translation._clean_up()
         self.assertTrue(self.stub_sound_input.stop_called)
         self.assertTrue(self.stub_sound_output.stop_called)
+
+    def test_stop_ignores_closed_loop_runtime_error(self):
+        mock_loop = MagicMock(spec=asyncio.AbstractEventLoop)
+        mock_loop.is_running.return_value = True
+        mock_loop.call_soon_threadsafe.side_effect = RuntimeError('Event loop is closed')
+        self.translation._loop = mock_loop
+
+        self.translation.stop()
+        self.assertTrue(self.translation._stop_requested.is_set())
+
+    async def test_run_live_audio_drains_translation_after_capture_ends(self):
+        translated_chunks = []
+        sound_input = MagicMock()
+        sound_input.stt_chunk_bytes = 0
+        sound_input.audio_capture_time = None
+
+        async def audio_stream(_shutdown):
+            yield b'\x01\x00'
+
+        sound_input.get_audio_stream = audio_stream
+
+        source_output = MagicMock()
+        source_output.play_live = AsyncMock()
+
+        translator = MagicMock(spec=Translator)
+
+        async def slow_translate(_outputs, mic_stream, _shutdown):
+            async for chunk in mic_stream:
+                await asyncio.sleep(0.05)
+                translated_chunks.append(chunk)
+
+        translator.start_translation = slow_translate
+
+        runner = TranslationRunner(translator, sound_input, {}, source_output)
+        await asyncio.wait_for(runner._run_live_audio(), timeout=1.0)
+        self.assertEqual(translated_chunks, [b'\x01\x00'])

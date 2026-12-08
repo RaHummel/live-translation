@@ -73,6 +73,7 @@ class LiveOutputWidget(QWidget):
                 checkbox.setStatusTip(f'Enable or disable the {lang_label} transcript output.')
                 text_edit = QTextEdit()
                 text_edit.setReadOnly(True)
+                text_edit.document().setMaximumBlockCount(500)
                 text_edit.setPlaceholderText(f'Translated transcript for {lang_label} will appear here...')
                 text_edit.setMinimumHeight(50)
                 text_edit.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding)
@@ -134,7 +135,6 @@ class LiveOutputWidget(QWidget):
 
         timestamp = datetime.datetime.now().strftime('%H:%M:%S')
         self.source_transcript_output.append(f'[{timestamp}] {text}')
-        self._trim_textedit_lines(self.source_transcript_output)
         self._scroll_to_latest_entry(self.source_transcript_output)
 
     def update_target_transcription_field(self, lang_code: str, text: str):
@@ -159,15 +159,7 @@ class LiveOutputWidget(QWidget):
 
         text_edit = self.target_transcript_widgets[lang_code]
         text_edit.append(f'[{timestamp}] {text}')
-        self._trim_textedit_lines(text_edit)
         self._scroll_to_latest_entry(text_edit)
-
-    def append_source_transcript(self, text: str):
-        self.source_transcript_output.append(text)
-
-    def append_target_transcript(self, lang_code: str, text: str):
-        if lang_code in self.target_transcript_widgets:
-            self.target_transcript_widgets[lang_code].append(text)
 
     def clear_transcripts(self):
         """Clears all transcript output widgets."""
@@ -194,6 +186,7 @@ class LiveOutputWidget(QWidget):
         self.source_transcript_checkbox_layout.addStretch(1)
 
         self.source_transcript_output = QTextEdit(readOnly=True)
+        self.source_transcript_output.document().setMaximumBlockCount(500)
         self.source_transcript_output.setPlaceholderText('Source language transcript will appear here...')
         self.source_transcript_output.setMinimumHeight(100)
 
@@ -244,17 +237,3 @@ class LiveOutputWidget(QWidget):
         cursor.movePosition(QTextCursor.MoveOperation.End)
         text_edit.setTextCursor(cursor)
         text_edit.ensureCursorVisible()
-
-    @staticmethod
-    def _trim_textedit_lines(text_edit: QTextEdit, max_lines: int = 500, remove_batch: int = 20):
-        """Trims the number of lines in a QTextEdit to a maximum number of lines."""
-
-        doc = text_edit.document()
-        # TODO : Make max_lines configurable via settings
-        if doc.blockCount() > max_lines:
-            cursor = text_edit.textCursor()
-            cursor.movePosition(cursor.MoveOperation.Start)
-            for _ in range(min(remove_batch, doc.blockCount() - max_lines)):
-                cursor.select(cursor.SelectionType.LineUnderCursor)
-                cursor.removeSelectedText()
-                cursor.deleteChar()

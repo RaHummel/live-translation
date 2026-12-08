@@ -92,6 +92,9 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(GoogleTranslator._normalize_language_code('de-DE'), 'de')
         self.assertEqual(GoogleTranslator._normalize_language_code('en-US'), 'en')
         self.assertEqual(GoogleTranslator._normalize_language_code('fr'), 'fr')
+        self.assertEqual(GoogleTranslator._normalize_language_code('cmn-CN'), 'zh-CN')
+        self.assertEqual(GoogleTranslator._normalize_language_code('cmn-TW'), 'zh-TW')
+        self.assertEqual(GoogleTranslator._normalize_language_code('yue-HK'), 'zh-HK')
 
     # -- _run_streaming_recognition ----------------------------------------------------------
 
@@ -446,3 +449,20 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(translator._speech_client)
         self.assertIsNone(translator._translate_client)
         self.assertIsNone(translator._tts_client)
+
+    async def test_start_translation_propagates_stt_exception(self):
+        translator = self._build_translator()
+        shutdown_event = asyncio.Event()
+
+        async def mic_stream():
+            return
+            yield  # pragma: no cover
+
+        with (
+            patch('providers.google.speech.SpeechAsyncClient', return_value=MagicMock()),
+            patch('providers.google.translate.TranslationServiceAsyncClient', return_value=MagicMock()),
+            patch('providers.google.texttospeech.TextToSpeechAsyncClient', return_value=AsyncMock()),
+            patch.object(translator, '_run_streaming_recognition', side_effect=RuntimeError('stt boom')),
+            self.assertRaisesRegex(RuntimeError, 'stt boom'),
+        ):
+            await translator.start_translation({}, mic_stream(), shutdown_event)

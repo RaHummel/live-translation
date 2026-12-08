@@ -113,7 +113,7 @@ class AWSTranslator(PipelineTranslator):
             self._handler_task = asyncio.create_task(handler.handle_events())
             shutdown_wait_task = asyncio.create_task(shutdown_event.wait())
 
-            _done, pending = await asyncio.wait(
+            done, pending = await asyncio.wait(
                 [self._write_chunks_task, self._handler_task, shutdown_wait_task],
                 return_when=asyncio.FIRST_COMPLETED,
             )
@@ -125,12 +125,19 @@ class AWSTranslator(PipelineTranslator):
                 if task is not self._handler_task:
                     task.cancel()
 
+            for task in done:
+                if not task.cancelled():
+                    exc = task.exception()
+                    if exc is not None:
+                        raise exc
+
             LOGGER.debug('Exit condition met in start_translation.')
 
         except asyncio.CancelledError:
             LOGGER.debug('Translation process was cancelled.')
         except Exception as e:
             LOGGER.error(f'An unexpected error occurred during translation: {e}', exc_info=True)
+            raise
         finally:
             if self._transcription_stream and self._transcription_stream.input_stream:
                 try:

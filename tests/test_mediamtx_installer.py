@@ -82,7 +82,3 @@ class TestInstallerRun(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertFalse(results[0][0])
         self.assertIn('Unsupported platform', results[0][1])
-
-
-if __name__ == '__main__':
-    unittest.main()
