@@ -1,4 +1,5 @@
 import json
+import tempfile
 import unittest
 from dataclasses import asdict
 from pathlib import Path
@@ -55,7 +56,7 @@ class TestConfigManager(unittest.TestCase):
         with patch('builtins.open', mock_open(read_data=json.dumps(fake_config))) as opened:
             config = cm.load_config('/tmp/other.json')
 
-        opened.assert_called_once_with('/tmp/other.json', 'r')
+        opened.assert_called_once_with('/tmp/other.json', 'r', encoding='utf-8')
         self.assertEqual(config.input_settings.input_device, 'mic2')
 
     def test_load_config_from_explicit_path_raises_instead_of_defaults(self):
@@ -73,9 +74,10 @@ class TestConfigManager(unittest.TestCase):
         new_config = cm.config
         new_config.input_settings.input_device = 'new_mic'
 
-        with patch('builtins.open', mock_open()) as mocked_file:
+        with tempfile.TemporaryDirectory() as directory:
+            cm._config_path = Path(directory) / 'config.json'
             cm.store_config(new_config)
-            mocked_file.assert_called_once_with(self.mock_config_path, 'w')
+            self.assertEqual(json.loads(cm._config_path.read_text())['input_settings']['input_device'], 'new_mic')
 
     def test_create_user_config_defaults(self):
         config = ConfigManager.create_user_config({})
@@ -154,3 +156,55 @@ class TestConfigManager(unittest.TestCase):
         self.assertEqual(stored['segmentation']['min_segment_words'], 4)
         self.assertNotIn('segmentation', stored['google_settings'])
         self.assertNotIn('segmentation', stored['aws_settings'])
+
+    def test_webrtc_settings_defaults(self):
+        settings = ConfigManager.create_user_config({}).output_settings.webrtc_settings
+        self.assertEqual(settings.web_port, 8080)
+        self.assertEqual(settings.host_ip, '')
+
+    def test_webrtc_settings_parsing_and_validation(self):
+        raw = {'output_settings': {'webrtc_settings': {'web_port': 9000, 'host_ip': ' 192.168.0.5 '}}}
+        settings = ConfigManager.create_user_config(raw).output_settings.webrtc_settings
+        self.assertEqual(settings.web_port, 9000)
+        self.assertEqual(settings.host_ip, '192.168.0.5')
+
+        raw = {'output_settings': {'webrtc_settings': {'web_port': 'x', 'host_ip': 5}}}
+        settings = ConfigManager.create_user_config(raw).output_settings.webrtc_settings
+        self.assertEqual(settings.web_port, 8080)
+        self.assertEqual(settings.host_ip, '')
+
+    def test_webrtc_hostname_is_normalized(self):
+        raw = {'output_settings': {'webrtc_settings': {'hostname': ' http://Translation.LAN:8080/ '}}}
+        settings = ConfigManager.create_user_config(raw).output_settings.webrtc_settings
+        self.assertEqual(settings.hostname, 'translation.lan')
+
+        raw = {'output_settings': {'webrtc_settings': {'hostname': 'not a host!'}}}
+        settings = ConfigManager.create_user_config(raw).output_settings.webrtc_settings
+        self.assertEqual(settings.hostname, '')
+
+    def test_theme_is_loaded_and_validated(self):
+        self.assertEqual(ConfigManager.create_user_config({}).theme, 'light')
+        self.assertEqual(ConfigManager.create_user_config({'theme': 'dark'}).theme, 'dark')
+        self.assertEqual(ConfigManager.create_user_config({'theme': 'neon'}).theme, 'light')
+
+    def test_webrtc_settings_are_stored(self):
+        raw = {'output_settings': {'output_method': 'webrtc', 'webrtc_settings': {'web_port': 9001}}}
+        stored = asdict(ConfigManager.create_user_config(raw))['output_settings']
+        self.assertEqual(stored['webrtc_settings']['web_port'], 9001)
+        self.assertEqual(stored['output_method'], 'webrtc')
+
+    def test_parse_language_settings_ignores_malformed_entries(self):
+        raw = {
+            'translator_settings': {
+                'aws_settings': {
+                    'target_languages': {
+                        'en-US': {'voice_id': 'Justin', 'engine': 'neural', 'show_transcript': True},
+                        'broken-no-voice': {'engine': 'standard'},
+                        'broken-type': 'not-a-dict',
+                    }
+                }
+            }
+        }
+        langs = ConfigManager.create_user_config(raw).translator_settings.aws_settings.target_languages
+        self.assertEqual(list(langs.keys()), ['en-US'])
+        self.assertEqual(langs['en-US'].voice_id, 'Justin')

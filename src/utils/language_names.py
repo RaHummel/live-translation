@@ -33,3 +33,7 @@ def display_name(lang_code: str) -> str:
 def sorted_by_display_name(lang_codes: Iterable[str]) -> List[str]:
     """Return *lang_codes* sorted alphabetically by their display name."""
     return sorted(lang_codes, key=lambda code: display_name(code).casefold())
+
+
+def source_audio_name(source_language: str) -> str:
+    return f'Original audio - {display_name(source_language)}'

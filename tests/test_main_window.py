@@ -2,16 +2,18 @@ import json
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QCheckBox, QDialog
 
 from config.config_manager import ConfigManager
 from config.model.config_models import SegmentationSettings
-from gui_elements.advanced_settings_dialog import AdvancedSettings
+from constants import OutputMethod
+from gui.advanced_settings_dialog import AdvancedSettings
 
 
 class TestMainWindowAdvancedSettings(unittest.TestCase):
@@ -26,15 +28,40 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
         config_dir_patch.start()
         self.addCleanup(config_dir_patch.stop)
         for target in (
-            'gui_elements.aws_widget.AWSWidget._check_aws_credentials',
-            'main_window.MainWindow._apply_theme',
+            'gui.aws_widget.AWSWidget._credentials_ok',
+            'gui.main_window.MainWindow._apply_theme',
+            'gui.main_window.OutputServerCoordinator.start_mumble_server',
+            'gui.main_window.OutputServerCoordinator.start_webrtc_server',
         ):
             patcher = patch(target, return_value=None)
             patcher.start()
             self.addCleanup(patcher.stop)
 
+        # Firewall checks spawn netsh-backed QThreads for every window.
+        for target in (
+            'gui.mumble_widget.MumbleWidget._update_firewall_button',
+            'gui.webrtc_widget.WebRTCWidget._update_firewall_button',
+        ):
+            patcher = patch(target, return_value=None)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        # These tests cover window behavior, not the size of the voice catalog.
+        from constants.voices import TRANSLATOR
+
+        small_voice_catalog = {
+            provider: {
+                engine: {'en-US': voices['en-US'] if 'en-US' in voices else next(iter(voices.values()))}
+                for engine, voices in engines.items()
+            }
+            for provider, engines in TRANSLATOR.items()
+        }
+        voice_catalog_patch = patch('gui.base_translator_widget.TRANSLATOR', small_voice_catalog)
+        voice_catalog_patch.start()
+        self.addCleanup(voice_catalog_patch.stop)
+
     def _window(self, raw_config: dict):
-        from main_window import MainWindow
+        from gui.main_window import MainWindow
 
         manager = ConfigManager()
         manager.config = ConfigManager.create_user_config(raw_config)
@@ -42,6 +69,71 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
         window._current_theme = 'light'
         self.addCleanup(window.deleteLater)
         return window
+
+    def test_startup_starts_only_selected_installed_local_server(self):
+        for method in (OutputMethod.SPEAKER, OutputMethod.MUMBLE, OutputMethod.WEBRTC):
+            for installed in (False, True):
+                for custom_mumble in (False, True):
+                    with (
+                        self.subTest(method=method, installed=installed, custom_mumble=custom_mumble),
+                        patch('gui.main_window.MumbleServerController.is_installed', return_value=installed),
+                        patch('gui.main_window.WebRTCServerController.is_installed', return_value=installed),
+                        patch('gui.main_window.OutputServerCoordinator.start_mumble_server') as start_mumble,
+                        patch('gui.main_window.OutputServerCoordinator.start_webrtc_server') as start_webrtc,
+                        patch('gui.main_window.TranslationController.start_service') as start_service,
+                    ):
+                        window = self._window(
+                            {
+                                'output_settings': {
+                                    'output_method': method,
+                                    'mumble_settings': {'use_custom_server': custom_mumble},
+                                    'webrtc_settings': {
+                                        'web_port': 9001,
+                                        'host_ip': '192.168.1.10',
+                                        'hostname': 'translation.local',
+                                    },
+                                },
+                                'translator_settings': {
+                                    'translator': 'aws',
+                                    'aws_settings': {
+                                        'source_language': 'de-DE',
+                                        'target_languages': {'en-US': {'voice_id': 'Joanna'}},
+                                    },
+                                },
+                            }
+                        )
+
+                        if method == OutputMethod.MUMBLE and installed and not custom_mumble:
+                            start_mumble.assert_called_once_with()
+                        else:
+                            start_mumble.assert_not_called()
+                        if method == OutputMethod.WEBRTC and installed:
+                            start_webrtc.assert_called_once_with(
+                                window.audio_tab_widget.webrtc_widget.get_settings(),
+                                {'en-US'},
+                                'de-DE',
+                            )
+                            self.assertEqual(start_webrtc.call_args[0][0].web_port, 9001)
+                            self.assertEqual(start_webrtc.call_args[0][0].host_ip, '192.168.1.10')
+                            self.assertEqual(start_webrtc.call_args[0][0].hostname, 'translation.local')
+                        else:
+                            start_webrtc.assert_not_called()
+                        start_service.assert_not_called()
+                        self.assertFalse(window._preparing_service)
+
+    def test_startup_webrtc_without_original_audio_or_target_languages(self):
+        with (
+            patch('gui.main_window.WebRTCServerController.is_installed', return_value=True),
+            patch('gui.main_window.OutputServerCoordinator.start_webrtc_server') as start_webrtc,
+        ):
+            window = self._window(
+                {
+                    'output_settings': {'output_method': OutputMethod.WEBRTC, 'include_source_audio': False},
+                    'translator_settings': {'translator': 'aws', 'aws_settings': {'target_languages': {}}},
+                }
+            )
+
+        start_webrtc.assert_called_once_with(window.audio_tab_widget.webrtc_widget.get_settings(), set(), None)
 
     def test_collect_keeps_config_only_endpointing_sensitivity(self):
         window = self._window({'translator_settings': {'google_settings': {'endpointing_sensitivity': 'supershort'}}})
@@ -57,6 +149,7 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
             input_channels=2,
             output_sample_rate=8000,
             chunk_len=512,
+            include_source_audio=False,
             segmentation=SegmentationSettings(min_segment_words=6, max_segment_words=18),
         )
 
@@ -66,6 +159,7 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
         self.assertEqual(config.input_settings.input_channels, 2)
         self.assertEqual(config.output_settings.output_sample_rate, 8000)
         self.assertEqual(config.output_settings.chunk_len, 512)
+        self.assertFalse(config.output_settings.include_source_audio)
         self.assertEqual(config.translator_settings.segmentation.min_segment_words, 6)
         self.assertEqual(config.translator_settings.segmentation.max_segment_words, 18)
 
@@ -73,7 +167,7 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
         window = self._window({})
         new_settings = AdvancedSettings(chunk_len=2048)
 
-        with patch('main_window.AdvancedSettingsDialog') as dialog_cls:
+        with patch('gui.main_window.AdvancedSettingsDialog') as dialog_cls:
             dialog_cls.DialogCode = QDialog.DialogCode
             dialog_cls.return_value.exec.return_value = QDialog.DialogCode.Accepted
             dialog_cls.return_value.get_settings.return_value = new_settings
@@ -112,7 +206,7 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
             )
         )
 
-        with patch('main_window.QFileDialog.getOpenFileName', return_value=(str(file_path), '')):
+        with patch('gui.main_window.QFileDialog.getOpenFileName', return_value=(str(file_path), '')):
             window.load_action.trigger()
 
         self.assertEqual(window.status_label.text(), 'Status: Config Loaded')
@@ -131,10 +225,157 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
         file_path.write_text('{broken')
 
         with (
-            patch('main_window.QFileDialog.getOpenFileName', return_value=(str(file_path), '')),
-            patch('main_window.QMessageBox.critical') as critical,
+            patch('gui.main_window.QFileDialog.getOpenFileName', return_value=(str(file_path), '')),
+            patch('gui.main_window.QMessageBox.critical') as critical,
         ):
             window.load_action.trigger()
 
         critical.assert_called_once()
         self.assertEqual(window.status_label.text(), 'Status: Config Error')
+
+    def test_target_language_toggle_updates_webrtc_channels(self):
+        window = self._window({})
+        widget = window.translator_tab_widget.aws_tab_widget
+        window.translator_tab_widget.translator_select.setCurrentText('aws')
+        lang, checkbox = next(iter(widget.target_lang_checkboxes.items()))
+
+        with patch.object(window._webrtc_server_controller, 'set_channels') as set_channels:
+            checkbox.setChecked(not checkbox.isChecked())
+
+        set_channels.assert_called()
+        self.assertEqual(set_channels.call_args[0][0], window._get_active_target_languages())
+        self.assertEqual(lang in set_channels.call_args[0][0], checkbox.isChecked())
+
+    def test_changing_output_method_stops_both_embedded_servers(self):
+        methods = (OutputMethod.SPEAKER, OutputMethod.MUMBLE, OutputMethod.WEBRTC)
+        for old_method in methods:
+            for new_method in methods:
+                if old_method == new_method:
+                    continue
+                with self.subTest(old_method=old_method, new_method=new_method):
+                    window = self._window({'output_settings': {'output_method': old_method}})
+                    with (
+                        patch.object(window._mumble_server_controller, 'stop') as stop_mumble,
+                        patch.object(window._webrtc_server_controller, 'stop') as stop_webrtc,
+                    ):
+                        window.audio_tab_widget.output_method.setCurrentText(new_method)
+
+                    stop_mumble.assert_called_once_with()
+                    stop_webrtc.assert_called_once_with()
+
+    def test_unchanged_output_method_does_not_stop_servers(self):
+        window = self._window({'output_settings': {'output_method': OutputMethod.MUMBLE}})
+        with (
+            patch.object(window._mumble_server_controller, 'stop') as stop_mumble,
+            patch.object(window._webrtc_server_controller, 'stop') as stop_webrtc,
+        ):
+            window.audio_tab_widget.output_method.setCurrentText(OutputMethod.MUMBLE)
+
+        stop_mumble.assert_not_called()
+        stop_webrtc.assert_not_called()
+
+    def test_loading_different_output_method_stops_servers(self):
+        window = self._window({'output_settings': {'output_method': OutputMethod.MUMBLE}})
+        config = ConfigManager.create_user_config({'output_settings': {'output_method': OutputMethod.WEBRTC}})
+
+        with (
+            patch.object(window._mumble_server_controller, 'stop') as stop_mumble,
+            patch.object(window._webrtc_server_controller, 'stop') as stop_webrtc,
+        ):
+            window._populate_config_data(config)
+
+        stop_mumble.assert_called_once_with()
+        stop_webrtc.assert_called_once_with()
+
+    def test_original_audio_setting_roundtrips_and_is_inactive_for_speaker(self):
+        window = self._window({'output_settings': {'output_method': 'webrtc', 'include_source_audio': True}})
+        self.assertTrue(window._advanced_settings.include_source_audio)
+        self.assertFalse(
+            any(
+                checkbox.text() == 'Include original microphone audio'
+                for checkbox in window.audio_tab_widget.findChildren(QCheckBox)
+            )
+        )
+        self.assertTrue(window._collect_config_data().output_settings.include_source_audio)
+        window.audio_tab_widget.output_method.setCurrentText('speaker')
+        self.assertIsNone(window._original_source_language())
+        self.assertTrue(window._advanced_settings.include_source_audio)
+
+    def test_original_only_mode_has_its_own_start_label(self):
+        window = self._window(
+            {
+                'output_settings': {'output_method': 'webrtc', 'include_source_audio': True},
+                'translator_settings': {'translator': 'aws', 'aws_settings': {'target_languages': {}}},
+            }
+        )
+        self.assertEqual(window.start_action.text(), 'Start Original Audio')
+        disabled_settings = replace(window._advanced_settings, include_source_audio=False)
+        with patch('gui.main_window.AdvancedSettingsDialog') as dialog_cls:
+            dialog_cls.DialogCode = QDialog.DialogCode
+            dialog_cls.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            dialog_cls.return_value.get_settings.return_value = disabled_settings
+            window.advanced_settings_action.trigger()
+        self.assertEqual(window.start_action.text(), 'Start Translation')
+        self.assertFalse(window._collect_config_data().output_settings.include_source_audio)
+        self.assertNotIn('original', [code for code, _name in window._webrtc_server_controller._channels])
+
+    def test_cancelled_advanced_settings_keeps_original_audio_enabled(self):
+        window = self._window({'output_settings': {'output_method': 'webrtc'}})
+        with patch('gui.main_window.AdvancedSettingsDialog') as dialog_cls:
+            dialog_cls.DialogCode = QDialog.DialogCode
+            dialog_cls.return_value.exec.return_value = QDialog.DialogCode.Rejected
+            window.advanced_settings_action.trigger()
+            dialog_cls.return_value.get_settings.assert_not_called()
+        self.assertTrue(window._advanced_settings.include_source_audio)
+        self.assertTrue(window._collect_config_data().output_settings.include_source_audio)
+
+    def test_loading_disabled_original_audio_updates_advanced_settings(self):
+        window = self._window({'output_settings': {'output_method': 'webrtc'}})
+        config = ConfigManager.create_user_config(
+            {'output_settings': {'output_method': 'webrtc', 'include_source_audio': False}}
+        )
+        window._populate_config_data(config)
+        self.assertFalse(window._advanced_settings.include_source_audio)
+        self.assertIsNone(window._original_source_language())
+        self.assertFalse(window._collect_config_data().output_settings.include_source_audio)
+
+    def test_source_and_language_settings_locked_until_stop(self):
+        window = self._window({'output_settings': {'output_method': 'webrtc'}})
+        window.start_button_signal.emit(False)
+        self.assertFalse(window.advanced_settings_action.isEnabled())
+        self.assertFalse(window.audio_tab_widget.input_device.isEnabled())
+        self.assertFalse(window.translator_tab_widget.translator_select.isEnabled())
+        self.assertFalse(window.translator_tab_widget.translator_stacked.isEnabled())
+        self.assertFalse(window.load_action.isEnabled())
+        window.start_button_signal.emit(True)
+        self.assertTrue(window.advanced_settings_action.isEnabled())
+        self.assertTrue(window.translator_tab_widget.translator_stacked.isEnabled())
+
+    def test_output_switch_stops_audio_before_servers(self):
+        window = self._window({'output_settings': {'output_method': 'webrtc'}})
+        with (
+            patch.object(window._controller, 'is_active', return_value=True),
+            patch.object(window._controller, 'stop_service') as stop_audio,
+            patch.object(window._output_servers, 'stop_servers') as stop_servers,
+        ):
+            window.audio_tab_widget.output_method.setCurrentText('mumble')
+            stop_audio.assert_called_once()
+            stop_servers.assert_not_called()
+            window._controller.service_stopped.emit()
+            stop_servers.assert_called_once()
+
+    def test_close_waits_for_audio_cleanup(self):
+        window = self._window({'output_settings': {'output_method': 'webrtc'}})
+        from unittest.mock import MagicMock
+
+        event = MagicMock()
+        with (
+            patch.object(window._controller, 'is_active', return_value=True),
+            patch.object(window._controller, 'stop_service') as stop_audio,
+            patch.object(window._output_servers, 'stop_servers') as stop_servers,
+        ):
+            window.closeEvent(event)
+            event.ignore.assert_called_once()
+            event.accept.assert_not_called()
+            stop_audio.assert_called_once()
+            stop_servers.assert_not_called()

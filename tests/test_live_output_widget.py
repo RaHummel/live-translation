@@ -6,7 +6,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtWidgets import QApplication
 
 from config.model.config_models import AWSSettings, GoogleSettings, LanguageSettings, TranslatorSettings
-from gui_elements.live_output_widget import LiveOutputWidget
+from gui.live_output_widget import LiveOutputWidget
 
 
 class TestLiveOutputWidget(unittest.TestCase):

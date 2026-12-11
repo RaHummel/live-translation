@@ -3,15 +3,15 @@ from unittest.mock import MagicMock, patch
 
 from pymumble_py3.constants import PYMUMBLE_CONN_STATE_CONNECTED, PYMUMBLE_CONN_STATE_NOT_CONNECTED
 
-from controllers.mumble_channel_manager import MumbleChannelManager
+from servers.mumble.channel_manager import MumbleChannelManager
 
 
 class TestMumbleChannelManager(unittest.TestCase):
     def setUp(self):
         self.manager = MumbleChannelManager(host='localhost', port=64738, password='secret')
 
-    @patch('controllers.mumble_channel_manager.ensure_cert')
-    @patch('controllers.mumble_channel_manager.Mumble')
+    @patch('servers.mumble.channel_manager.ensure_cert')
+    @patch('servers.mumble.channel_manager.Mumble')
     def test_connect_success(self, mock_mumble_cls, mock_ensure_cert):
         mock_ensure_cert.return_value = ('cert.pem', 'key.pem')
         mock_mumble = MagicMock()
@@ -24,8 +24,8 @@ class TestMumbleChannelManager(unittest.TestCase):
         mock_mumble.start.assert_called_once()
         mock_mumble.is_ready.assert_called_once()
 
-    @patch('controllers.mumble_channel_manager.ensure_cert')
-    @patch('controllers.mumble_channel_manager.Mumble')
+    @patch('servers.mumble.channel_manager.ensure_cert')
+    @patch('servers.mumble.channel_manager.Mumble')
     def test_connect_failure_not_connected(self, mock_mumble_cls, mock_ensure_cert):
         mock_ensure_cert.return_value = ('cert.pem', 'key.pem')
         mock_mumble = MagicMock()
@@ -36,8 +36,8 @@ class TestMumbleChannelManager(unittest.TestCase):
 
         self.assertFalse(result)
 
-    @patch('controllers.mumble_channel_manager.ensure_cert')
-    @patch('controllers.mumble_channel_manager.Mumble')
+    @patch('servers.mumble.channel_manager.ensure_cert')
+    @patch('servers.mumble.channel_manager.Mumble')
     def test_connect_handles_exception(self, mock_mumble_cls, mock_ensure_cert):
         mock_ensure_cert.side_effect = RuntimeError('boom')
 
@@ -80,6 +80,35 @@ class TestMumbleChannelManager(unittest.TestCase):
         mock_mumble.channels.remove_channel.assert_called_once_with(2)
         mock_mumble.channels.new_channel.assert_not_called()
 
+    def test_create_channel_retries_until_available(self):
+        mock_mumble = MagicMock()
+        mock_mumble.channels.find_by_name.side_effect = Exception('not found')
+        self.manager._mumble = mock_mumble
+
+        with patch.object(self.manager, '_wait_for_channel', side_effect=[False, True]):
+            self.manager._create_channel('German')
+
+        self.assertEqual(mock_mumble.channels.new_channel.call_count, 2)
+
+    def test_create_channel_skips_resend_when_channel_appeared_late(self):
+        mock_mumble = MagicMock()
+        self.manager._mumble = mock_mumble
+
+        with patch.object(self.manager, '_wait_for_channel', return_value=False):
+            self.manager._create_channel('German')
+
+        mock_mumble.channels.new_channel.assert_called_once()
+
+    def test_create_channel_raises_after_all_attempts(self):
+        mock_mumble = MagicMock()
+        mock_mumble.channels.find_by_name.side_effect = Exception('not found')
+        self.manager._mumble = mock_mumble
+
+        with patch.object(self.manager, '_wait_for_channel', return_value=False), self.assertRaises(RuntimeError):
+            self.manager._create_channel('German', attempts=3)
+
+        self.assertEqual(mock_mumble.channels.new_channel.call_count, 3)
+
     def test_remove_all_channels_removes_every_root_child(self):
         mock_mumble = MagicMock()
         mock_mumble.connected = PYMUMBLE_CONN_STATE_CONNECTED
@@ -114,7 +143,7 @@ class TestMumbleChannelManager(unittest.TestCase):
         mock_mumble.channels.__getitem__.return_value = root_channel
         self.manager._mumble = mock_mumble
 
-        with patch('controllers.mumble_channel_manager.time.sleep'):
+        with patch('servers.mumble.channel_manager.time.sleep'):
             self.manager._apply_root_acl()
 
         root_channel.request_acl.assert_called_once()

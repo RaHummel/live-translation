@@ -7,7 +7,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtWidgets import QApplication, QComboBox
 
 from config.model.config_models import SpeakerSettings
-from gui_elements.speaker_widget import SpeakerWidget
+from gui.speaker_widget import SpeakerWidget
 
 
 class TestSpeakerWidget(unittest.TestCase):
@@ -16,7 +16,7 @@ class TestSpeakerWidget(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     @patch(
-        'gui_elements.speaker_widget.Speaker.list_output_devices',
+        'gui.speaker_widget.Speaker.list_output_devices',
         return_value=[{'name': 'Interface', 'index': 7, 'max_output_channels': 4}],
     )
     def test_assigns_and_returns_distinct_default_channels(self, _mock_devices):
@@ -31,7 +31,7 @@ class TestSpeakerWidget(unittest.TestCase):
         self.assertEqual(widget.channel_mapping_table.rowCount(), 2)
 
     @patch(
-        'gui_elements.speaker_widget.Speaker.list_output_devices',
+        'gui.speaker_widget.Speaker.list_output_devices',
         return_value=[{'name': 'Interface', 'index': 7, 'max_output_channels': 4}],
     )
     def test_preserves_loaded_channel_mapping(self, _mock_devices):

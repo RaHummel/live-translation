@@ -6,7 +6,7 @@ from array import array
 from unittest.mock import patch
 
 from config.model.config_models import MumbleSettings, OutputSettings, SpeakerSettings
-from sound_outputs.speaker import Speaker, SpeakerRouter, create_speaker_outputs
+from outputs.speaker import Speaker, SpeakerRouter, create_speaker_outputs
 
 
 class TestSpeaker(unittest.IsolatedAsyncioTestCase):
@@ -21,10 +21,10 @@ class TestSpeaker(unittest.IsolatedAsyncioTestCase):
             mumble_settings=MumbleSettings(ip_address='localhost', port=64738, language_channel_mapping={}),
         )
         self.device_patcher = patch(
-            'sound_outputs.speaker.get_audio_device',
+            'outputs.speaker.get_audio_device',
             return_value={'index': 0, 'name': 'default_spk', 'max_output_channels': 4},
         )
-        self.stream_patcher = patch('sound_outputs.speaker.sounddevice.RawOutputStream')
+        self.stream_patcher = patch('outputs.speaker.sounddevice.RawOutputStream')
         self.mock_get_device = self.device_patcher.start()
         self.mock_stream_class = self.stream_patcher.start()
         self.addCleanup(self.device_patcher.stop)
@@ -122,7 +122,7 @@ class TestSpeaker(unittest.IsolatedAsyncioTestCase):
 
     def test_list_output_devices(self):
         expected = [{'name': 'spk1', 'index': 0, 'max_output_channels': 2}]
-        with patch('sound_outputs.speaker.list_audio_devices', return_value=expected):
+        with patch('outputs.speaker.list_audio_devices', return_value=expected):
             self.assertEqual(Speaker.list_output_devices(), expected)
 
     def test_pcm_test_assumes_little_endian_host(self):

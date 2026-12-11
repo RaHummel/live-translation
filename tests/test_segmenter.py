@@ -1,6 +1,6 @@
 import unittest
 
-from translators.segmenter import TranscriptSegmenter
+from core.segmenter import TranscriptSegmenter
 
 
 class TestTranscriptSegmenter(unittest.TestCase):

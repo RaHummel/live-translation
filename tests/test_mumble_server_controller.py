@@ -2,7 +2,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from controllers.mumble_server_controller import _EBADARCH, MumbleServerController, _ServerStartWorker
+from servers.mumble.server_controller import _EBADARCH, MumbleServerController, _ServerStartWorker
+from utils.network import port_open
 
 
 class TestMumbleServerController(unittest.TestCase):
@@ -44,7 +45,7 @@ class TestMumbleServerController(unittest.TestCase):
 
         self.controller.server_started.emit.assert_called_once()
 
-    @patch('controllers.mumble_server_controller.Path.exists', return_value=False)
+    @patch('servers.mumble.server_controller.Path.exists', return_value=False)
     def test_start_emits_error_when_binary_missing(self, _mock_exists):
         self.controller.start('pw')
 
@@ -59,6 +60,7 @@ class TestMumbleServerController(unittest.TestCase):
     def test_stop_terminates_running_process(self):
         mock_process = MagicMock()
         mock_process.poll.return_value = None
+        mock_process.wait.side_effect = lambda **_kwargs: setattr(mock_process.poll, 'return_value', 0)
         self.controller._process = mock_process
 
         self.controller.stop()
@@ -67,6 +69,29 @@ class TestMumbleServerController(unittest.TestCase):
         mock_process.wait.assert_called_once()
         self.controller.server_stopped.emit.assert_called_once()
         self.assertIsNone(self.controller._process)
+
+    def test_failed_termination_keeps_uninstall_locked(self):
+        mock_process = MagicMock()
+        mock_process.poll.return_value = None
+        mock_process.terminate.side_effect = OSError('access denied')
+        self.controller._process = mock_process
+        self.controller.stop()
+        self.assertTrue(self.controller.has_active_resources())
+
+    @patch('servers.mumble.server_controller.threading.Thread')
+    def test_queued_channel_tasks_block_uninstall_until_disconnected(self, thread):
+        self.controller._superuser_password = 'password'
+        self.controller._run_channel_manager_task('test', action=lambda _manager: None)
+        self.assertTrue(self.controller.has_active_resources())
+        with patch('servers.mumble.server_controller.MumbleChannelManager') as manager_class:
+            manager_class.return_value.connect.return_value = True
+            thread.call_args.kwargs['target']()
+            manager_class.return_value.disconnect.assert_called_once()
+        self.assertFalse(self.controller.has_active_resources())
+
+    def test_start_threads_block_uninstall_even_without_process(self):
+        self.controller._start_threads.add(MagicMock())
+        self.assertTrue(self.controller.has_active_resources())
 
     def test_stop_disconnects_channel_manager(self):
         mock_manager = MagicMock()
@@ -82,7 +107,7 @@ class TestMumbleServerController(unittest.TestCase):
 
         self.controller.channels_sync_error.emit.assert_called_once_with('Mumble server is not running.')
 
-    @patch('controllers.mumble_server_controller.threading.Thread')
+    @patch('servers.mumble.server_controller.threading.Thread')
     def test_sync_channels_starts_thread_when_running(self, mock_thread):
         mock_process = MagicMock()
         mock_process.poll.return_value = None
@@ -112,6 +137,9 @@ class TestMumbleServerController(unittest.TestCase):
             content = ini_path.read_text(encoding='utf-8')
             self.assertIn('port=64738', content)
             self.assertIn('database=', content)
+            for line in content.splitlines():
+                if line.startswith(('database=', 'logfile=')):
+                    self.assertNotIn('\\', line)
 
     def test_ensure_ini_does_not_overwrite_existing_file(self):
         import tempfile
@@ -137,11 +165,22 @@ class TestServerStartWorker(unittest.TestCase):
         self.assertTrue(_ServerStartWorker._use_new_opts((1, 6, 0)))
         self.assertTrue(_ServerStartWorker._use_new_opts((2, 0, 0)))
 
+    @patch.object(_ServerStartWorker, '_detect_murmur_version', return_value=(1, 6, 0))
+    @patch('servers.process_server.subprocess.Popen')
+    def test_cancel_before_launch_does_not_start_a_process(self, popen, _version):
+        self.worker.cancelled = MagicMock()
+        self.worker.cancel()
+        self.worker.run()
+        popen.assert_not_called()
+        self.worker.started.emit.assert_not_called()
+        self.worker.error.emit.assert_not_called()
+        self.worker.cancelled.emit.assert_called_once()
+
     def test_use_new_opts_false_for_old_version_or_unknown(self):
         self.assertFalse(_ServerStartWorker._use_new_opts((1, 3, 0)))
         self.assertFalse(_ServerStartWorker._use_new_opts(None))
 
-    @patch('controllers.mumble_server_controller.subprocess.run')
+    @patch('servers.mumble.server_controller.subprocess.run')
     def test_detect_murmur_version_parses_output(self, mock_run):
         mock_run.return_value = MagicMock(stdout='Murmur 1.4.230 (v1.4.230)\n', stderr='')
 
@@ -149,7 +188,7 @@ class TestServerStartWorker(unittest.TestCase):
 
         self.assertEqual(version, (1, 4, 230))
 
-    @patch('controllers.mumble_server_controller.subprocess.run')
+    @patch('servers.mumble.server_controller.subprocess.run')
     def test_detect_murmur_version_returns_none_when_unparseable(self, mock_run):
         mock_run.return_value = MagicMock(stdout='', stderr='')
 
@@ -158,9 +197,9 @@ class TestServerStartWorker(unittest.TestCase):
         self.assertIsNone(version)
 
     def test_port_open_false_when_connection_fails(self):
-        self.assertFalse(_ServerStartWorker._port_open(1))  # port 1 unlikely open/reserved
+        self.assertFalse(port_open(1))  # port 1 unlikely open/reserved
 
-    @patch('controllers.mumble_server_controller.subprocess.Popen')
+    @patch('servers.mumble.server_controller.subprocess.Popen')
     @patch.object(_ServerStartWorker, '_detect_murmur_version', return_value=None)
     def test_run_reports_rosetta_hint_on_bad_cpu_type(self, _mock_version, mock_popen):
         mock_popen.side_effect = OSError(_EBADARCH, 'Bad CPU type in executable')

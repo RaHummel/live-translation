@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 from pymumble_py3.constants import PYMUMBLE_CONN_STATE_CONNECTED, PYMUMBLE_CONN_STATE_NOT_CONNECTED
 
 from config.model.config_models import MumbleSettings, OutputSettings
-from sound_outputs.mumble import MumbleClient
+from outputs.mumble import MumbleClient
 
 
 class TestMumbleClient(unittest.IsolatedAsyncioTestCase):
@@ -21,7 +21,7 @@ class TestMumbleClient(unittest.IsolatedAsyncioTestCase):
             mumble_settings=self.mumble_settings,
         )
 
-        with patch('sound_outputs.mumble.Mumble'):
+        with patch('outputs.mumble.Mumble'):
             self.client = MumbleClient(self.output_settings, 'de')
             self.mock_mumble = self.client._mumble
 

@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import MagicMock
 
 from config.model.config_models import SegmentationSettings
-from translators.segment_pipeline import SegmentPipeline
+from core.segment_pipeline import SegmentPipeline
 
 
 class TestSegmentPipeline(unittest.IsolatedAsyncioTestCase):
