@@ -90,6 +90,44 @@ class TestConfigManager(unittest.TestCase):
         self.assertIsNotNone(config.translator_settings.google_settings)
         self.assertEqual(config.output_settings.speaker_settings.language_channel_mapping, {})
 
+    def test_legacy_input_channels_are_normalized_to_mono_with_warning(self):
+        for channels in (2, 8, 0, None, True, '2'):
+            with self.subTest(channels=channels), self.assertLogs('config.config_manager', level='WARNING') as logs:
+                config = ConfigManager.create_user_config({'input_settings': {'input_channels': channels}})
+                self.assertEqual(config.input_settings.input_channels, 1)
+                self.assertEqual(asdict(config)['input_settings']['input_channels'], 1)
+                self.assertIn('using mono', logs.output[0])
+
+    def test_mono_input_channels_need_no_migration(self):
+        with patch('config.config_manager.LOGGER.warning') as warning:
+            config = ConfigManager.create_user_config({'input_settings': {'input_channels': 1}})
+        self.assertEqual(config.input_settings.input_channels, 1)
+        warning.assert_not_called()
+
+    def test_input_auto_and_legacy_manual_json_round_trip(self):
+        for raw, rate in (({}, None), ({'input_sample_rate': None}, None), ({'input_sample_rate': 44100}, 44100)):
+            config = ConfigManager.create_user_config({'input_settings': raw})
+            restored = ConfigManager.create_user_config(json.loads(json.dumps(asdict(config))))
+            self.assertEqual(restored.input_settings.input_sample_rate, rate)
+            self.assertIsNone(restored.output_settings.output_sample_rate)
+
+    def test_invalid_manual_input_rate_falls_back_to_automatic_with_warning(self):
+        for rate in (True, False, '16000', 16000.0, 0, 7999, 192001):
+            with self.subTest(rate=rate), self.assertLogs('config.config_manager', level='WARNING'):
+                config = ConfigManager.create_user_config({'input_settings': {'input_sample_rate': rate}})
+                self.assertIsNone(config.input_settings.input_sample_rate)
+
+    def test_invalid_stored_rate_does_not_prevent_app_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.json'
+            path.write_text(json.dumps({'input_settings': {'input_sample_rate': 'auto'}}), encoding='utf-8')
+            with (
+                patch.object(ConfigManager, '_get_config_path', return_value=path),
+                self.assertLogs('config.config_manager', level='WARNING'),
+            ):
+                manager = ConfigManager()
+        self.assertIsNone(manager.config.input_settings.input_sample_rate)
+
     def test_parse_speaker_language_channel_mapping(self):
         config = ConfigManager.create_user_config(
             {

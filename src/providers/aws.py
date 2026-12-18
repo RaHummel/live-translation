@@ -47,8 +47,6 @@ class TranscriptEventHandler(TranscriptResultStreamHandler):
 
 
 class AWSTranslator(PipelineTranslator):
-    RATE_REJECTION_ERRORS = (ClientError,)
-
     def __init__(
         self,
         aws_settings: AWSSettings,
@@ -69,6 +67,7 @@ class AWSTranslator(PipelineTranslator):
         super().__init__(aws_settings.target_languages, output_settings, translation_callbacks, segmentation_settings)
         self._aws_settings = aws_settings
         self._input_settings = input_settings
+        self._input_rate = input_settings.require_sample_rate()
 
         # Setup AWS services
         region = self._aws_settings.region
@@ -96,7 +95,7 @@ class AWSTranslator(PipelineTranslator):
         try:
             self._transcription_stream = await self._transcribe_client.start_stream_transcription(
                 language_code=self._aws_settings.source_language,
-                media_sample_rate_hz=self._input_settings.input_sample_rate,
+                media_sample_rate_hz=self._input_rate,
                 media_encoding='pcm',
                 # Less revision of already transcribed words in partial results.
                 enable_partial_results_stabilization=True,
@@ -176,10 +175,14 @@ class AWSTranslator(PipelineTranslator):
         )
         return trans_result.get('TranslatedText')
 
+    def _is_speaking_rate_rejection(self, error: Exception) -> bool:
+        return isinstance(error, ClientError) and error.response.get('Error', {}).get('Code') == 'InvalidSsmlException'
+
     async def _synthesize_pcm(self, text: str, language: str, speaking_rate: float) -> tuple[bytes, int]:
         # Polly returns signed 16-bit little endian mono PCM at the requested sample rate.
         pcm = await self._synthesize(text, language, speaking_rate)
-        return pcm, self._output_settings.output_sample_rate
+        # Polly returns raw PCM without an independent header rate; use the explicit request rate.
+        return pcm, self._output_rate
 
     async def _synthesize(self, text: str, language: str, speaking_rate: float) -> bytes:
         """Synthesizes ``text`` with Polly; uses SSML prosody only if the rate differs from normal."""
@@ -189,7 +192,7 @@ class AWSTranslator(PipelineTranslator):
             'LanguageCode': language,
             'Text': text,
             'VoiceId': language_settings.voice_id,
-            'SampleRate': str(self._output_settings.output_sample_rate),
+            'SampleRate': str(self._output_rate),
             'OutputFormat': 'pcm',
         }
         if speaking_rate != 1.0:

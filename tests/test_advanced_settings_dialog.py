@@ -6,7 +6,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtWidgets import QApplication, QDialogButtonBox
 
 from config.model.config_models import SegmentationSettings
-from constants import CHUNK_LEN, INPUT_CHANNELS, INPUT_SAMPLE_RATE, OUTPUT_SAMPLE_RATE
+from constants import CHUNK_LEN
 from gui.advanced_settings_dialog import AdvancedSettings, AdvancedSettingsDialog
 
 
@@ -24,7 +24,6 @@ class TestAdvancedSettingsDialog(unittest.TestCase):
     def _custom_settings() -> AdvancedSettings:
         return AdvancedSettings(
             input_sample_rate=48000,
-            input_channels=2,
             output_sample_rate=8000,
             chunk_len=512,
             include_source_audio=False,
@@ -50,14 +49,24 @@ class TestAdvancedSettingsDialog(unittest.TestCase):
         self.assertEqual(dialog.get_settings(), AdvancedSettings())
         self.assertTrue(dialog.include_source_audio.isChecked())
         self.assertEqual(
-            (INPUT_SAMPLE_RATE, INPUT_CHANNELS, OUTPUT_SAMPLE_RATE, CHUNK_LEN),
+            (None, None, CHUNK_LEN),
             (
-                dialog.input_sample_rate.value(),
-                dialog.input_channels.value(),
-                dialog.output_sample_rate.currentData(),
+                dialog.get_settings().input_sample_rate,
+                dialog.get_settings().output_sample_rate,
                 dialog.chunk_len.value(),
             ),
         )
+
+    def test_automatic_is_default_and_manual_rate_remains_editable(self):
+        dialog = self._dialog(AdvancedSettings())
+        self.assertIsNone(dialog.get_settings().input_sample_rate)
+        self.assertFalse(dialog.input_sample_rate.isEnabled())
+        dialog.input_rate_mode.setCurrentIndex(1)
+        dialog.input_sample_rate.setValue(22050)
+        self.assertTrue(dialog.input_sample_rate.isEnabled())
+        self.assertEqual(dialog.get_settings().input_sample_rate, 22050)
+        dialog.input_rate_mode.setCurrentIndex(0)
+        self.assertIsNone(dialog.get_settings().input_sample_rate)
 
     def test_values_are_clamped_to_allowed_ranges(self):
         dialog = self._dialog(AdvancedSettings())
@@ -80,12 +89,16 @@ class TestAdvancedSettingsDialog(unittest.TestCase):
         self.assertEqual(dialog.max_segment_words.value(), 12)
         self.assertEqual(dialog.max_segment_words.minimum(), 12)
 
-    def test_output_sample_rate_offers_only_supported_rates(self):
+    def test_output_automatic_default_and_manual_rate_is_not_limited_to_aws(self):
         dialog = self._dialog(AdvancedSettings())
-
-        rates = [dialog.output_sample_rate.itemData(i) for i in range(dialog.output_sample_rate.count())]
-
-        self.assertEqual(rates, [8000, 16000])
+        self.assertIsNone(dialog.get_settings().output_sample_rate)
+        self.assertFalse(dialog.output_sample_rate.isEnabled())
+        dialog.output_rate_mode.setCurrentIndex(1)
+        self.assertTrue(dialog.output_sample_rate.isEnabled())
+        dialog.output_sample_rate.setValue(44100)
+        self.assertEqual(dialog.get_settings().output_sample_rate, 44100)
+        dialog.output_rate_mode.setCurrentIndex(0)
+        self.assertIsNone(dialog.get_settings().output_sample_rate)
 
     def test_keeps_unsupported_configured_output_rate_selectable(self):
         settings = AdvancedSettings(output_sample_rate=24000)
@@ -123,8 +136,8 @@ class TestAdvancedSettingsDialog(unittest.TestCase):
         settings = AdvancedSettings.from_config(config)
 
         self.assertEqual(
-            (settings.input_sample_rate, settings.input_channels, settings.output_sample_rate, settings.chunk_len),
-            (44100, 2, 8000, 2048),
+            (settings.input_sample_rate, settings.output_sample_rate, settings.chunk_len),
+            (44100, 8000, 2048),
         )
         self.assertEqual(settings.segmentation.min_segment_words, 4)
         self.assertIsNot(settings.segmentation, config.translator_settings.segmentation)
@@ -135,3 +148,7 @@ class TestAdvancedSettingsDialog(unittest.TestCase):
         self.assertTrue(dialog.include_source_audio.isChecked())
         dialog.include_source_audio.setChecked(False)
         self.assertFalse(dialog.get_settings().include_source_audio)
+
+    def test_input_channels_are_not_exposed(self):
+        self.assertFalse(hasattr(self._dialog(AdvancedSettings()), 'input_channels'))
+        self.assertFalse(hasattr(AdvancedSettings(), 'input_channels'))

@@ -22,13 +22,13 @@ from config.model.config_models import (
 from constants import (
     CHUNK_LEN,
     INPUT_CHANNELS,
-    INPUT_SAMPLE_RATE,
+    INPUT_SAMPLE_RATE_RANGE,
     MAX_BACKLOG_S_RANGE,
     MAX_SEGMENT_WORDS_RANGE,
     MAX_SPEAKING_RATE_RANGE,
     MIN_SEGMENT_WORDS_RANGE,
     MUMBLE_DEFAULT_PORT,
-    OUTPUT_SAMPLE_RATE,
+    OUTPUT_SAMPLE_RATE_RANGE,
     SEGMENT_WORDS_MIN_GAP,
     THEMES,
     WEB_UI_DEFAULT_PORT,
@@ -180,6 +180,14 @@ class ConfigManager:
         return raw if raw in THEMES else 'light'
 
     @staticmethod
+    def _parse_sample_rate(value, rate_range: tuple[int, int], kind: str) -> int | None:
+        """Return a valid manual rate, or None (Automatic) for missing and invalid values."""
+        if value is None or (type(value) is int and rate_range[0] <= value <= rate_range[1]):
+            return value
+        LOGGER.warning('Ignoring invalid %s sample rate %r; using Automatic.', kind, value)
+        return None
+
+    @staticmethod
     def _parse_input_settings(raw: dict) -> InputSettings:
         """
         Parse the input settings from the raw configuration.
@@ -190,11 +198,15 @@ class ConfigManager:
         Returns:
             InputSettings: The parsed input settings.
         """
+        rate = ConfigManager._parse_sample_rate(raw.get('input_sample_rate'), INPUT_SAMPLE_RATE_RANGE, 'input')
+        channels = raw.get('input_channels', INPUT_CHANNELS)
+        if type(channels) is not int or channels != INPUT_CHANNELS:
+            LOGGER.warning('Input channels %r are unsupported; using mono (%s channel).', channels, INPUT_CHANNELS)
         return InputSettings(
             input_device=raw.get('input_device', 'default'),
             input_device_index=raw.get('input_device_index'),
-            input_sample_rate=raw.get('input_sample_rate', INPUT_SAMPLE_RATE),
-            input_channels=raw.get('input_channels', INPUT_CHANNELS),
+            input_sample_rate=rate,
+            input_channels=INPUT_CHANNELS,
         )
 
     @staticmethod
@@ -210,6 +222,7 @@ class ConfigManager:
         """
         raw_speaker = raw.get('speaker_settings', {})
         raw_mumble = raw.get('mumble_settings', {})
+        rate = ConfigManager._parse_sample_rate(raw.get('output_sample_rate'), OUTPUT_SAMPLE_RATE_RANGE, 'output')
         include_source_audio = raw.get('include_source_audio', True)
         if not isinstance(include_source_audio, bool):
             LOGGER.warning('Ignoring invalid original audio option %r.', include_source_audio)
@@ -219,7 +232,7 @@ class ConfigManager:
         )
         return OutputSettings(
             output_method=raw.get('output_method'),
-            output_sample_rate=raw.get('output_sample_rate', OUTPUT_SAMPLE_RATE),
+            output_sample_rate=rate,
             chunk_len=raw.get('chunk_len', CHUNK_LEN),
             speaker_settings=SpeakerSettings(
                 output_device=raw_speaker.get('output_device', 'default'),

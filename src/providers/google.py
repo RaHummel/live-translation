@@ -30,8 +30,6 @@ LOGGER = logging.getLogger(__name__)
 
 
 class GoogleTranslator(PipelineTranslator):
-    RATE_REJECTION_ERRORS = (InvalidArgument,)
-
     def __init__(
         self,
         google_settings: GoogleSettings,
@@ -46,6 +44,7 @@ class GoogleTranslator(PipelineTranslator):
         )
         self._google_settings = google_settings
         self._input_settings = input_settings
+        self._input_rate = input_settings.require_sample_rate()
 
         self._credentials: Optional[service_account.Credentials] = None
         if google_settings.credentials_path and os.path.exists(google_settings.credentials_path):
@@ -179,7 +178,7 @@ class GoogleTranslator(PipelineTranslator):
                 recognition_config = cloud_speech.RecognitionConfig(
                     explicit_decoding_config=cloud_speech.ExplicitDecodingConfig(
                         encoding=cloud_speech.ExplicitDecodingConfig.AudioEncoding.LINEAR16,
-                        sample_rate_hertz=self._input_settings.input_sample_rate,
+                        sample_rate_hertz=self._input_rate,
                         audio_channel_count=self._input_settings.input_channels,
                     ),
                     language_codes=[self._google_settings.source_language],
@@ -277,6 +276,10 @@ class GoogleTranslator(PipelineTranslator):
         )
         return response.translations[0].translated_text if response.translations else ''
 
+    def _is_speaking_rate_rejection(self, error: Exception) -> bool:
+        message = str(error).lower()
+        return isinstance(error, InvalidArgument) and ('speaking_rate' in message or 'speaking rate' in message)
+
     async def _synthesize_pcm(self, text: str, language: str, speaking_rate: float) -> tuple[bytes, int]:
         voice = texttospeech.VoiceSelectionParams(
             language_code=language, name=self._google_settings.target_languages[language].voice_id
@@ -285,6 +288,8 @@ class GoogleTranslator(PipelineTranslator):
 
         # LINEAR16 contains a WAV header, strip it to get raw PCM for playback.
         with wave.open(io.BytesIO(response.audio_content)) as wf:
+            if wf.getnchannels() != 1 or wf.getsampwidth() != 2 or wf.getcomptype() != 'NONE':
+                raise ValueError('Google LINEAR16 TTS must return mono, uncompressed 16-bit PCM WAV.')
             return wf.readframes(wf.getnframes()), wf.getframerate()
 
     async def _synthesize(self, synthesis_input, voice, speaking_rate: float):
@@ -292,7 +297,7 @@ class GoogleTranslator(PipelineTranslator):
             raise RuntimeError('Google TTS client is not initialized.')
         audio_config = texttospeech.AudioConfig(
             audio_encoding=texttospeech.AudioEncoding.LINEAR16,
-            sample_rate_hertz=self._output_settings.output_sample_rate,
+            sample_rate_hertz=self._output_rate,
             speaking_rate=speaking_rate,
         )
         return await self._tts_client.synthesize_speech(input=synthesis_input, voice=voice, audio_config=audio_config)

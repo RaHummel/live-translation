@@ -8,8 +8,14 @@ from constants import WEB_UI_DEFAULT_PORT, Provider
 class InputSettings:
     input_device: Optional[str]
     input_device_index: Optional[int]
-    input_sample_rate: int
+    input_sample_rate: int | None
     input_channels: int
+
+    def require_sample_rate(self) -> int:
+        """Return the concrete runtime rate, never the persisted Auto sentinel."""
+        if self.input_sample_rate is None:
+            raise ValueError('Automatic input sample rate must be resolved before creating audio components.')
+        return self.input_sample_rate
 
 
 @dataclass
@@ -40,12 +46,18 @@ class WebRTCSettings:
 @dataclass
 class OutputSettings:
     output_method: Optional[str]
-    output_sample_rate: int
+    output_sample_rate: int | None
     chunk_len: int
     speaker_settings: SpeakerSettings
     mumble_settings: MumbleSettings
     webrtc_settings: WebRTCSettings = field(default_factory=WebRTCSettings)
     include_source_audio: bool = True
+
+    def require_sample_rate(self) -> int:
+        """Return the concrete runtime TTS rate, never the persisted Auto sentinel."""
+        if self.output_sample_rate is None:
+            raise ValueError('Automatic output sample rate must be resolved before creating audio components.')
+        return self.output_sample_rate
 
 
 @dataclass

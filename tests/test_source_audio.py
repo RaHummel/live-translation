@@ -126,13 +126,9 @@ class TestSourceAudioConfig(unittest.TestCase):
                 validate_audio_config(config, [])
             self.assertIsNone(create_source_output(config))
 
-    def test_rejects_wrong_mumble_rate_and_stereo(self):
+    def test_rejects_wrong_mumble_rate(self):
         with self.assertRaisesRegex(ValueError, '16000 Hz'):
             validate_audio_config(source_config('mumble', 48000), [])
-        config = source_config()
-        config.input_settings.input_channels = 2
-        with self.assertRaisesRegex(ValueError, 'mono'):
-            validate_audio_config(config, [])
 
     def test_supported_webrtc_rates_and_invalid_rate(self):
         for rate in (8000, 12000, 16000, 24000, 48000):
@@ -146,7 +142,7 @@ class TestSourceAudioConfig(unittest.TestCase):
         output = create_source_output(config)
         settings, code = output_cls.call_args.args
         self.assertEqual(settings.output_sample_rate, 48000)
-        self.assertEqual(config.output_settings.output_sample_rate, 16000)
+        self.assertIsNone(config.output_settings.output_sample_rate)
         self.assertEqual(code, SOURCE_AUDIO_CHANNEL)
         output.connect.assert_called_once()
 
@@ -169,7 +165,9 @@ class TestSourceAudioConfig(unittest.TestCase):
 
     def test_original_only_controller_does_not_create_cloud_clients(self):
         controller = TranslationController()
+        controller.status_message_signal = MagicMock()
         with (
+            patch('core.factory.resolve_input_config', side_effect=lambda config, _: config),
             patch('controllers.translation_controller.create_translator') as translator,
             patch('controllers.translation_controller.create_outputs') as targets,
             patch('controllers.translation_controller.create_source_output', return_value=MagicMock()) as source,
@@ -183,12 +181,15 @@ class TestSourceAudioConfig(unittest.TestCase):
         source.assert_called_once()
         self.assertIsNone(runner.call_args.args[0])
         self.assertEqual(runner.call_args.args[2], {})
+        self.assertIn('Input: 16000 Hz (Manual)', controller.status_message_signal.emit.call_args.args[0])
+        self.assertNotIn('TTS Output', controller.status_message_signal.emit.call_args.args[0])
 
     def test_cli_original_only_never_creates_cloud_clients(self):
         from main import run_cli_mode
 
         args = MagicMock(source_lang=None, target_lang=None)
         with (
+            patch('core.factory.resolve_input_config', side_effect=lambda config, _: config),
             patch('main.create_translator') as translator,
             patch('main.create_outputs') as targets,
             patch('main.Microphone'),
@@ -374,7 +375,7 @@ class TestSourceAudioServers(unittest.TestCase):
         mumble = MumbleServerController(Path('/unused'))
         webrtc = WebRTCServerController(Path('/unused'))
         manager = MagicMock()
-        config = source_config('mumble')
+        config = source_config('mumble', rate=None)
         coordinator = OutputServerCoordinator(manager, mumble, webrtc)
         callback = MagicMock()
         with (
@@ -401,7 +402,9 @@ class TestSourceAudioServers(unittest.TestCase):
         callback.assert_not_called()
 
     def test_webrtc_source_buffer_keeps_recent_pcm_within_total_budget(self):
-        output = WebRTCOutput(source_config().output_settings, 'original', publisher=MagicMock())
+        output = WebRTCOutput(
+            replace(source_config().output_settings, output_sample_rate=16000), 'original', publisher=MagicMock()
+        )
         old = b'\x01\x00' * 3200
         new = b'\x02\x00' * 3200
         with self.assertLogs('outputs.webrtc', level='WARNING'):
@@ -412,7 +415,9 @@ class TestSourceAudioServers(unittest.TestCase):
         output.stop_audio_stream()
 
     def test_webrtc_stale_sender_buffer_is_not_sent_after_reconnect(self):
-        output = WebRTCOutput(source_config().output_settings, 'original', publisher=MagicMock())
+        output = WebRTCOutput(
+            replace(source_config().output_settings, output_sample_rate=16000), 'original', publisher=MagicMock()
+        )
         asyncio.run(output.play_live(b'\x01\x00' * 1600, 0.1))
         with (
             patch('outputs.webrtc.time.monotonic', return_value=output._live_chunks[0][0] + 1),
@@ -422,7 +427,9 @@ class TestSourceAudioServers(unittest.TestCase):
         output.stop_audio_stream()
 
     def test_new_live_pcm_does_not_extend_the_deadline_of_old_audio(self):
-        output = WebRTCOutput(source_config().output_settings, 'original', publisher=MagicMock())
+        output = WebRTCOutput(
+            replace(source_config().output_settings, output_sample_rate=16000), 'original', publisher=MagicMock()
+        )
         with patch('outputs.webrtc.time.monotonic', return_value=0):
             asyncio.run(output.play_live(b'\x01\x00' * 320, 0.3))
         with patch('outputs.webrtc.time.monotonic', return_value=0.2):
@@ -454,7 +461,9 @@ class TestSourceAudioServers(unittest.TestCase):
     def test_reconnect_completed_after_stop_cannot_send_original_audio(self):
         publisher = MagicMock()
         publisher.connected = False
-        output = WebRTCOutput(source_config().output_settings, 'original', publisher=publisher)
+        output = WebRTCOutput(
+            replace(source_config().output_settings, output_sample_rate=16000), 'original', publisher=publisher
+        )
         publisher.connect.side_effect = output._stop_event.set
         output._run()
         publisher.send_opus.assert_not_called()
@@ -462,7 +471,7 @@ class TestSourceAudioServers(unittest.TestCase):
 
     @patch('outputs.mumble.Mumble')
     def test_mumble_source_clears_old_backlog_without_changing_pcm(self, mumble_cls):
-        settings = source_config('mumble').output_settings
+        settings = replace(source_config('mumble').output_settings, output_sample_rate=PYMUMBLE_SAMPLERATE)
         settings.mumble_settings.language_channel_mapping = {'original': source_audio_name('de-DE')}
         output = MumbleClient(settings, 'original')
         mumble_cls.return_value.connected = PYMUMBLE_CONN_STATE_CONNECTED

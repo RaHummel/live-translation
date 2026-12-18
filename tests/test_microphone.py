@@ -91,7 +91,21 @@ class TestMicrophone(unittest.IsolatedAsyncioTestCase):
 
     def test_get_input_device_delegates_to_shared_device_service(self):
         self.microphone._get_input_device(99)
-        self.mock_get_device.assert_called_with(99, 'input')
+        self.mock_get_device.assert_called_with(99, 'input', allow_fallback=False)
+
+    def test_unresolved_automatic_rate_is_rejected(self):
+        self.input_settings.input_sample_rate = None
+        with self.assertRaisesRegex(ValueError, 'must be resolved'):
+            Microphone(self.input_settings)
+
+    def test_buffer_durations_use_effective_rate(self):
+        for rate in (8000, 24000, 44100, 48000):
+            self.input_settings.input_sample_rate = rate
+            microphone = Microphone(self.input_settings)
+            self.assertEqual(microphone._buffer_frames, rate // 10)
+            microphone.enable_live_audio()
+            self.assertEqual(microphone._buffer_frames, rate // 50)
+            self.assertEqual(microphone.stt_chunk_bytes, rate // 10 * 2)
 
     def test_list_input_devices(self):
         expected = [{'name': 'mic1', 'index': 0, 'max_input_channels': 1}]
@@ -125,6 +139,9 @@ class TestMicrophone(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.mock_stream_class.call_count, 2)
         self.assertEqual(self.mock_stream_class.call_args_list[0].kwargs['latency'], 'low')
         self.assertNotIn('latency', self.mock_stream_class.call_args_list[1].kwargs)
+        for call in self.mock_stream_class.call_args_list:
+            self.assertEqual(call.kwargs['samplerate'], 16000)
+            self.assertEqual(call.kwargs['device'], 0)
         fallback_stream.start.assert_called_once()
         await stream.aclose()
         self.microphone.stop_audio_stream()

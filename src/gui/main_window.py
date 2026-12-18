@@ -24,7 +24,7 @@ from config.config_manager import ConfigManager
 from config.model.config_models import UserConfig
 from constants import OutputMethod
 from controllers.output_server_coordinator import OutputServerCoordinator
-from controllers.translation_controller import TranslationController
+from controllers.translation_controller import ServiceStartupWorker, TranslationController
 from core.factory import validate_audio_config
 from gui.about_dialog import AboutDialog
 from gui.advanced_settings_dialog import AdvancedSettings, AdvancedSettingsDialog
@@ -53,7 +53,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle('Live Translation')
         self.setMinimumSize(1200, 750)
         self._config_manager = config_manager
-        self._apply_hidden_settings(config_manager.config)
+        self._advanced_settings = AdvancedSettings.from_config(config_manager.config)
 
         # Actions are created here and reused
         self._create_actions()
@@ -71,6 +71,7 @@ class MainWindow(QMainWindow):
             config_manager, self._mumble_server_controller, self._webrtc_server_controller, self
         )
         self._preparing_service = False
+        self._starting_service = False
         self._stop_servers_after_service = False
         self._closing = False
         self._uninstall_server: ServerKind | None = None
@@ -308,11 +309,18 @@ class MainWindow(QMainWindow):
     def _apply_hidden_settings(self, config: UserConfig) -> None:
         """Keeps settings that are not shown in the tabs, so they survive collecting the config."""
         self._advanced_settings = AdvancedSettings.from_config(config)
+        self._apply_device_api_visibility()
+
+    def _apply_device_api_visibility(self) -> None:
+        """Manual sample rates expose every audio API entry so a specific API can be chosen."""
+        self.audio_tab_widget.set_show_all_input_apis(self._advanced_settings.input_sample_rate is not None)
+        self.audio_tab_widget.speaker_widget.set_show_all_apis(self._advanced_settings.output_sample_rate is not None)
 
     def _show_advanced_settings(self) -> None:
         dialog = AdvancedSettingsDialog(self._advanced_settings, self)
         if dialog.exec() == AdvancedSettingsDialog.DialogCode.Accepted:
             self._advanced_settings = dialog.get_settings()
+            self._apply_device_api_visibility()
             self._sync_speaker_target_languages()
             self._statusBar.showMessage('Advanced settings applied. Save the configuration to keep them.', 5000)
             LOGGER.debug(f'Advanced settings updated: {self._advanced_settings}')
@@ -384,9 +392,7 @@ class MainWindow(QMainWindow):
         try:
             advanced = self._advanced_settings
             dashboard = self.live_output_dashboard
-            input_settings = self.audio_tab_widget.get_input_settings(
-                input_sample_rate=advanced.input_sample_rate, input_channels=advanced.input_channels
-            )
+            input_settings = self.audio_tab_widget.get_input_settings(input_sample_rate=advanced.input_sample_rate)
             output_settings = self.audio_tab_widget.get_output_settings(
                 output_sample_rate=advanced.output_sample_rate,
                 chunk_len=advanced.chunk_len,
@@ -596,8 +602,17 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, title, message)
 
     def _start_audio_service(self, config: UserConfig, hub) -> None:
+        self._starting_service = True
+        worker = self._startup_worker = ServiceStartupWorker(self._controller, config, hub)
+        self._startup_thread = run_in_thread(self, worker, worker.run, worker.finished)
+        self._startup_thread.finished.connect(self._on_audio_setup_finished)
+
+    def _on_audio_setup_finished(self) -> None:
+        self._starting_service = False
         self._preparing_service = False
-        self._controller.start_service(config, transcript_hub=hub)
+        self._refresh_server_management()
+        if self._closing:
+            self.close()
 
     def _get_active_target_languages(self) -> set[str]:
         """All currently checked target languages of the active translator provider."""
@@ -649,6 +664,9 @@ class MainWindow(QMainWindow):
 
     def _handle_stop_button(self):
         """Delegates service stop to the controller."""
+        if self._starting_service:
+            self._controller.cancel_startup()
+            return
         if self._preparing_service:
             self._reset_preparation()
             self._output_servers.stop_servers()
@@ -658,6 +676,13 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         """Handles graceful shutdown when the main window is closed."""
         LOGGER.info('Application closing. Initiating graceful shutdown.')
+        if self._starting_service:
+            # Cancel the startup once; _on_audio_setup_finished() closes the window afterwards.
+            if not self._closing:
+                self._closing = True
+                self._controller.cancel_startup()
+            event.ignore()
+            return
         self.stop_action.setEnabled(False)
         if self._maintenance_active():
             self._closing = True

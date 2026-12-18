@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication
 
 from config.config_manager import ConfigManager
 from config.model.config_models import UserConfig
-from core.factory import create_outputs, create_source_output, create_translator, validate_audio_config
+from core.factory import create_outputs, create_source_output, create_translator, resolve_audio_config
 from core.translation_runner import TranslationRunner
 from gui.main_window import MainWindow
 from gui.theme import app_icon
@@ -81,7 +81,7 @@ def run_cli_mode(arguments, usr_config: UserConfig):
         if lang not in configured_languages:
             raise ValueError(f'Target language {lang} not found in config')
 
-    original_only = validate_audio_config(usr_config, target_langs)
+    usr_config, original_only = resolve_audio_config(usr_config, target_langs)
     sound_input = Microphone(usr_config.input_settings)
     target_language_mapping = {}
     source_output = None
