@@ -10,7 +10,7 @@ import sounddevice
 from config.model.config_models import InputSettings
 from constants import SOURCE_AUDIO_MAX_BUFFER_S
 from core.interfaces import SoundInput
-from utils.audio_devices import get_audio_device, list_audio_devices
+from utils.audio_devices import get_audio_device, list_audio_devices, wasapi_settings
 
 LOGGER = logging.getLogger(__name__)
 
@@ -23,6 +23,7 @@ class Microphone(SoundInput):
             input_settings (InputSetting): Input settings object.
         """
         self._input_settings = input_settings
+        self._sample_rate = input_settings.require_sample_rate()
         self._audio_stream: Optional[sounddevice.RawInputStream] = None
         self._loop: Optional[AbstractEventLoop] = None
         self._input_queue: asyncio.Queue[bytes | tuple[float, bytes]] = asyncio.Queue(maxsize=100)
@@ -36,7 +37,7 @@ class Microphone(SoundInput):
                 f'but {self._input_settings.input_channels} were requested.'
             )
         # Use ~100ms audio chunks by default for streaming STT; enable_live_audio() switches to 20ms.
-        self._buffer_frames = int(self._input_settings.input_sample_rate / 10)
+        self._buffer_frames = int(self._sample_rate / 10)
 
     async def get_audio_stream(self, shutdown_event: Event) -> AsyncGenerator[bytes, None]:
         """Streams audio from the microphone to an asyncio.Queue.
@@ -68,10 +69,11 @@ class Microphone(SoundInput):
         stream_kwargs = {
             'dtype': 'int16',
             'channels': self._input_settings.input_channels,
-            'samplerate': self._input_settings.input_sample_rate,
+            'samplerate': self._sample_rate,
             'blocksize': self._buffer_frames,
             'device': self._input_device_info['index'],
             'callback': self._callback,
+            'extra_settings': wasapi_settings(self._input_device_info, self._sample_rate),
         }
         stream = None
         try:
@@ -112,7 +114,7 @@ class Microphone(SoundInput):
         data = bytes(indata)
         try:
             if self._live_audio:
-                bytes_per_sec = 2 * self._input_settings.input_sample_rate * self._input_settings.input_channels
+                bytes_per_sec = 2 * self._sample_rate * self._input_settings.input_channels
                 duration = len(data) / bytes_per_sec
                 self._loop.call_soon_threadsafe(self._enqueue_live_audio, time.monotonic() - duration, data)
             else:
@@ -122,7 +124,7 @@ class Microphone(SoundInput):
 
     def enable_live_audio(self) -> None:
         self._live_audio = True
-        self._buffer_frames = max(1, int(self._input_settings.input_sample_rate / 50))
+        self._buffer_frames = max(1, int(self._sample_rate / 50))
         self._input_queue = asyncio.Queue(maxsize=8)
 
     @property
@@ -133,7 +135,7 @@ class Microphone(SoundInput):
     def stt_chunk_bytes(self) -> int:
         if not self._live_audio:
             return 0
-        return int(self._input_settings.input_sample_rate / 10) * self._input_settings.input_channels * 2
+        return int(self._sample_rate / 10) * self._input_settings.input_channels * 2
 
     def _enqueue_live_audio(self, captured_at: float, data: bytes) -> None:
         if time.monotonic() - captured_at >= SOURCE_AUDIO_MAX_BUFFER_S:
@@ -154,19 +156,18 @@ class Microphone(SoundInput):
         """Gets the input device information by index (preferred) or name.
 
         Args:
-            device_name (Optional[str]): The name of the input device.
             device_index (Optional[int]): The index of the input device.
 
         Returns:
             Mapping: The input device information.
         """
-        return get_audio_device(device_index, 'input')
+        return get_audio_device(device_index, 'input', allow_fallback=False)
 
     @staticmethod
-    def list_input_devices() -> List[Mapping]:
-        """Lists all available input devices.
+    def list_input_devices(all_apis: bool = True) -> List[Mapping]:
+        """Lists available input devices; ``all_apis=False`` keeps one entry per device on Windows.
 
         Returns:
             List[Mapping]: A list of input device information dictionaries.
         """
-        return list_audio_devices('input')
+        return list_audio_devices('input', all_apis=all_apis)

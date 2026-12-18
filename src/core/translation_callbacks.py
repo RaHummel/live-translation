@@ -9,3 +9,4 @@ class TranslationCallbacks:
     update_source_field: Callable[[str], None]
     # (language, translated text, segment id used to correlate the text with its audio playback)
     update_target_field: Callable[[str, str, Optional[int]], None]
+    report_error: Optional[Callable[[str], None]] = None

@@ -99,6 +99,7 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
     # -- _run_streaming_recognition ----------------------------------------------------------
 
     async def test_run_streaming_recognition_builds_request_and_dispatches_translation(self):
+        self.input_settings.input_sample_rate = 48000
         captured = {}
         shutdown_event = asyncio.Event()
 
@@ -130,6 +131,8 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
         await translator._pipeline.stop()
 
         streaming_config = captured['first_request'].streaming_config
+        self.assertEqual(streaming_config.config.explicit_decoding_config.sample_rate_hertz, 48000)
+        self.assertEqual(streaming_config.config.explicit_decoding_config.audio_channel_count, 1)
         self.assertEqual(captured['first_request'].recognizer, 'projects/demo-project/locations/eu/recognizers/_')
         self.assertEqual(streaming_config.config.language_codes, ['de-DE'])
         self.assertEqual(streaming_config.config.model, 'chirp_3')
@@ -141,6 +144,15 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
 
         translator._pipeline._translation_callbacks.update_source_field.assert_called_once_with('Hallo Welt')
         translator._translate_and_tts.assert_awaited_once_with('Hallo Welt', 'en-US')
+
+    def test_unresolved_auto_is_rejected_before_cloud_authentication(self):
+        self.input_settings.input_sample_rate = None
+        with (
+            patch('providers.google.google.auth.default') as auth,
+            self.assertRaisesRegex(ValueError, 'must be resolved'),
+        ):
+            self._build_translator()
+        auth.assert_not_called()
 
     async def test_run_streaming_recognition_ignores_non_final_and_empty_results(self):
         shutdown_event = asyncio.Event()
@@ -285,7 +297,9 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
 
         ok_response = SimpleNamespace(audio_content=self._wav(b'\x00\x10' * 10))
         translator._tts_client = AsyncMock()
-        translator._tts_client.synthesize_speech = AsyncMock(side_effect=[InvalidArgument('no rate'), ok_response])
+        translator._tts_client.synthesize_speech = AsyncMock(
+            side_effect=[InvalidArgument('speaking_rate is unsupported'), ok_response]
+        )
         sound_output = AsyncMock()
         translator._language_to_output = {'en-US': sound_output}
 
@@ -427,6 +441,65 @@ class TestGoogleTranslator(unittest.IsolatedAsyncioTestCase):
         sound_output.play.assert_awaited_once()
         played_stream = sound_output.play.await_args.args[0]
         self.assertEqual(played_stream.read(), raw_pcm)
+
+    def test_unresolved_output_is_rejected_before_cloud_authentication(self):
+        self.output_settings.output_sample_rate = None
+        with patch('providers.google.google.auth.default') as auth:
+            with self.assertRaisesRegex(ValueError, 'Automatic output sample rate'):
+                self._build_translator()
+            auth.assert_not_called()
+
+    async def test_selected_output_rate_is_requested_and_used_for_playout(self):
+        self.output_settings.output_sample_rate = 24000
+        translator = self._build_translator()
+        translator._tts_client = AsyncMock()
+        translator._tts_client.synthesize_speech.return_value = SimpleNamespace(
+            audio_content=self._wav(b'\x00\x10' * 24000, 24000)
+        )
+        translator._language_to_output = {'en-US': AsyncMock()}
+        translator._pipeline.register_playout = MagicMock()
+        self.assertTrue(await translator._speak('Hello', 'en-US'))
+        request = translator._tts_client.synthesize_speech.await_args.kwargs
+        self.assertEqual(request['audio_config'].sample_rate_hertz, 24000)
+        translator._pipeline.register_playout.assert_called_once_with('en-US', 1.0)
+        translator._language_to_output['en-US'].play.assert_awaited_once()
+
+    async def test_wrong_wav_rate_or_format_is_visible_and_rejected_before_trim_or_playout(self):
+        for channels, width, rate in ((1, 2, 8000), (2, 2, 16000), (1, 1, 16000), (1, 3, 16000)):
+            with self.subTest(channels=channels, width=width, rate=rate):
+                wav_buffer = io.BytesIO()
+                with wave.open(wav_buffer, 'wb') as wf:
+                    wf.setnchannels(channels)
+                    wf.setsampwidth(width)
+                    wf.setframerate(rate)
+                    wf.writeframes(b'\x10' * (channels * width * 100))
+                translator = self._build_translator()
+                translator._translation_callbacks = MagicMock()
+                translator._tts_client = AsyncMock()
+                translator._tts_client.synthesize_speech.return_value = SimpleNamespace(
+                    audio_content=wav_buffer.getvalue()
+                )
+                output = AsyncMock()
+                translator._language_to_output = {'en-US': output}
+                translator._pipeline.register_playout = MagicMock()
+                with patch('providers.base.trim_silence') as trim:
+                    self.assertFalse(await translator._speak('Hello', 'en-US'))
+                    trim.assert_not_called()
+                translator._pipeline.register_playout.assert_not_called()
+                output.play.assert_not_awaited()
+                translator._translation_callbacks.report_error.assert_called_once()
+                translator._tts_client.synthesize_speech.assert_awaited_once()
+
+    async def test_provider_error_is_visible_without_sample_rate_retry(self):
+        translator = self._build_translator()
+        translator._pipeline.backlog_seconds = MagicMock(return_value=10.0)
+        translator._translation_callbacks = MagicMock()
+        translator._tts_client = AsyncMock()
+        translator._tts_client.synthesize_speech.side_effect = InvalidArgument('unsupported sample rate')
+        self.assertFalse(await translator._speak('Hello', 'en-US'))
+        translator._tts_client.synthesize_speech.assert_awaited_once()
+        translator._translation_callbacks.report_error.assert_called_once()
+        self.assertFalse(translator._pipeline.speaking_rate_disabled('en-US'))
 
     # -- start_translation -------------------------------------------------------------------
 

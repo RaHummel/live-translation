@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -19,8 +20,6 @@ from config.model.config_models import SegmentationSettings, UserConfig
 from constants import (
     CHUNK_LEN,
     CHUNK_LEN_RANGE,
-    INPUT_CHANNELS,
-    INPUT_CHANNELS_RANGE,
     INPUT_SAMPLE_RATE,
     INPUT_SAMPLE_RATE_RANGE,
     MAX_BACKLOG_S_RANGE,
@@ -28,7 +27,7 @@ from constants import (
     MAX_SPEAKING_RATE_RANGE,
     MIN_SEGMENT_WORDS_RANGE,
     OUTPUT_SAMPLE_RATE,
-    OUTPUT_SAMPLE_RATES,
+    OUTPUT_SAMPLE_RATE_RANGE,
     SEGMENT_WORDS_MIN_GAP,
 )
 
@@ -37,9 +36,8 @@ from constants import (
 class AdvancedSettings:
     """Expert settings that are hidden from the main window and edited in :class:`AdvancedSettingsDialog`."""
 
-    input_sample_rate: int = INPUT_SAMPLE_RATE
-    input_channels: int = INPUT_CHANNELS
-    output_sample_rate: int = OUTPUT_SAMPLE_RATE
+    input_sample_rate: int | None = None
+    output_sample_rate: int | None = None
     chunk_len: int = CHUNK_LEN
     segmentation: SegmentationSettings = field(default_factory=SegmentationSettings)
     include_source_audio: bool = True
@@ -48,7 +46,6 @@ class AdvancedSettings:
     def from_config(cls, config: UserConfig) -> 'AdvancedSettings':
         return cls(
             input_sample_rate=config.input_settings.input_sample_rate,
-            input_channels=config.input_settings.input_channels,
             output_sample_rate=config.output_settings.output_sample_rate,
             chunk_len=config.output_settings.chunk_len,
             segmentation=replace(config.translator_settings.segmentation),
@@ -68,9 +65,8 @@ class AdvancedSettingsDialog(QDialog):
 
     def get_settings(self) -> AdvancedSettings:
         return AdvancedSettings(
-            input_sample_rate=self.input_sample_rate.value(),
-            input_channels=self.input_channels.value(),
-            output_sample_rate=int(self.output_sample_rate.currentData()),
+            input_sample_rate=self._get_rate(self.input_rate_mode, self.input_sample_rate),
+            output_sample_rate=self._get_rate(self.output_rate_mode, self.output_sample_rate),
             chunk_len=self.chunk_len.value(),
             include_source_audio=self.include_source_audio.isChecked(),
             segmentation=SegmentationSettings(
@@ -83,13 +79,8 @@ class AdvancedSettingsDialog(QDialog):
         )
 
     def set_settings(self, settings: AdvancedSettings) -> None:
-        self.input_sample_rate.setValue(settings.input_sample_rate)
-        self.input_channels.setValue(settings.input_channels)
-        index = self.output_sample_rate.findData(settings.output_sample_rate)
-        if index < 0:
-            self.output_sample_rate.addItem(str(settings.output_sample_rate), settings.output_sample_rate)
-            index = self.output_sample_rate.count() - 1
-        self.output_sample_rate.setCurrentIndex(index)
+        self._set_rate(self.input_rate_mode, self.input_sample_rate, settings.input_sample_rate, INPUT_SAMPLE_RATE)
+        self._set_rate(self.output_rate_mode, self.output_sample_rate, settings.output_sample_rate, OUTPUT_SAMPLE_RATE)
         self.chunk_len.setValue(settings.chunk_len)
         self.include_source_audio.setChecked(settings.include_source_audio)
 
@@ -132,23 +123,23 @@ class AdvancedSettingsDialog(QDialog):
         group = QGroupBox('Audio')
         layout = self._form_layout(group)
 
-        self.input_sample_rate = QSpinBox(
-            minimum=INPUT_SAMPLE_RATE_RANGE[0], maximum=INPUT_SAMPLE_RATE_RANGE[1], singleStep=1000
+        self.input_rate_mode, self.input_sample_rate, input_row = self._rate_row(
+            INPUT_SAMPLE_RATE_RANGE,
+            'Automatic uses the device default if compatible, otherwise a supported fallback rate. '
+            'Original audio requires 16000 Hz (Mumble) or an Opus rate (WebRTC). '
+            'The effective rate is shown at startup. '
+            'Manual lists every audio API entry (MME, DirectSound, WASAPI) of an input device on Windows.',
         )
-        self.input_sample_rate.setToolTip(
-            'Sample rate of the captured audio in Hz. 16000 is sufficient for speech recognition.'
+        layout.addRow('Input Sample Rate (Hz):', input_row)
+
+        self.output_rate_mode, self.output_sample_rate, output_row = self._rate_row(
+            OUTPUT_SAMPLE_RATE_RANGE,
+            'Sample rate of the synthesized speech. Automatic picks a rate supported by provider and output '
+            '(WebRTC: Google 24000 Hz, AWS 16000 Hz; Mumble: 16000 Hz; speakers: device default if compatible). '
+            'AWS Polly only supports 8000 and 16000 Hz. '
+            'Manual lists every audio API entry of a speaker device on Windows.',
         )
-        layout.addRow('Input Sample Rate (Hz):', self.input_sample_rate)
-
-        self.input_channels = QSpinBox(minimum=INPUT_CHANNELS_RANGE[0], maximum=INPUT_CHANNELS_RANGE[1])
-        self.input_channels.setToolTip('Number of captured audio channels. 1 (mono) works best.')
-        layout.addRow('Input Channels:', self.input_channels)
-
-        self.output_sample_rate = QComboBox()
-        for rate in OUTPUT_SAMPLE_RATES:
-            self.output_sample_rate.addItem(str(rate), rate)
-        self.output_sample_rate.setToolTip('Sample rate of the synthesized speech in Hz. AWS supports 8000 or 16000.')
-        layout.addRow('Output Sample Rate (Hz):', self.output_sample_rate)
+        layout.addRow('TTS Output Sample Rate (Hz):', output_row)
 
         self.chunk_len = QSpinBox(minimum=CHUNK_LEN_RANGE[0], maximum=CHUNK_LEN_RANGE[1], singleStep=16)
         self.chunk_len.setToolTip(
@@ -164,6 +155,31 @@ class AdvancedSettingsDialog(QDialog):
         )
         layout.addRow(self.include_source_audio)
         return group
+
+    @staticmethod
+    def _rate_row(rate_range: tuple[int, int], tooltip: str) -> tuple[QComboBox, QSpinBox, QHBoxLayout]:
+        """Automatic/Manual selector with a spin box that is only enabled for manual rates."""
+        mode = QComboBox()
+        mode.addItem('Automatic', 'auto')
+        mode.addItem('Manual', 'manual')
+        mode.setToolTip(tooltip)
+        rate = QSpinBox(minimum=rate_range[0], maximum=rate_range[1], singleStep=1000)
+        rate.setToolTip('Used exactly as entered; startup fails if it is not supported. No resampling is performed.')
+        mode.currentIndexChanged.connect(lambda _index: rate.setEnabled(mode.currentData() == 'manual'))
+        row = QHBoxLayout()
+        row.addWidget(mode)
+        row.addWidget(rate)
+        return mode, rate, row
+
+    @staticmethod
+    def _set_rate(mode: QComboBox, rate: QSpinBox, value: int | None, default: int) -> None:
+        mode.setCurrentIndex(0 if value is None else 1)
+        rate.setEnabled(value is not None)
+        rate.setValue(value or default)
+
+    @staticmethod
+    def _get_rate(mode: QComboBox, rate: QSpinBox) -> int | None:
+        return None if mode.currentData() == 'auto' else rate.value()
 
     def _build_segmentation_group(self) -> QGroupBox:
         group = QGroupBox('Segmentation')

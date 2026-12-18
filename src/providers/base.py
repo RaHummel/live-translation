@@ -4,7 +4,7 @@ import io
 import itertools
 import logging
 from abc import abstractmethod
-from typing import ClassVar, Dict, Optional
+from typing import Dict, Optional
 
 from config.model.config_models import LanguageSettings, OutputSettings, SegmentationSettings
 from core.interfaces import SoundOutput, Translator
@@ -26,10 +26,6 @@ class PipelineTranslator(Translator):
     Subclasses only implement the provider specific ``_translate_text`` and ``_synthesize_pcm``.
     """
 
-    #: Exceptions with which the TTS service rejects a non-default speaking rate. On such an error
-    #: the segment is synthesized again at normal speed and rate control is disabled for the language.
-    RATE_REJECTION_ERRORS: ClassVar[tuple[type[Exception], ...]] = ()
-
     def __init__(
         self,
         target_languages: Dict[str, LanguageSettings],
@@ -38,6 +34,7 @@ class PipelineTranslator(Translator):
         segmentation_settings: Optional[SegmentationSettings],
     ):
         self._output_settings = output_settings
+        self._output_rate = output_settings.require_sample_rate()
         self._translation_callbacks = translation_callbacks
         self._language_to_output: Dict[str, SoundOutput] = {}
 
@@ -57,6 +54,14 @@ class PipelineTranslator(Translator):
     async def _synthesize_pcm(self, text: str, language: str, speaking_rate: float) -> tuple[bytes, int]:
         """Synthesizes ``text`` and returns signed 16-bit mono PCM together with its sample rate."""
 
+    def _is_speaking_rate_rejection(self, error: Exception) -> bool:
+        """Whether the TTS service rejected a non-default speaking rate.
+
+        On such an error the segment is synthesized again at normal speed and rate control is disabled for the
+        language. Sample-rate or other provider errors must not match.
+        """
+        return False
+
     async def _translate_and_tts(self, transcript: str, language: str) -> None:
         """Translates one segment, shows the translation and speaks it."""
         try:
@@ -73,32 +78,41 @@ class PipelineTranslator(Translator):
         if self._translation_callbacks is not None:
             self._translation_callbacks.update_target_field(language, translated_text, segment_id)
 
-        await self._speak(translated_text, language, segment_id)
-        LOGGER.debug(f'Translation and TTS processed for language: {language}')
+        if await self._speak(translated_text, language, segment_id):
+            LOGGER.debug(f'Translation and TTS processed for language: {language}')
 
-    async def _speak(self, text: str, language: str, segment_id: Optional[int] = None) -> None:
+    async def _speak(self, text: str, language: str, segment_id: Optional[int] = None) -> bool:
         """Synthesizes ``text`` at the backlog dependent speaking rate and plays it."""
         LOGGER.debug(f"Synthesizing speech for text: '{text[:50]}...' in language: {language}")
         try:
             speaking_rate = self._pipeline.speaking_rate_for(language)
             try:
                 pcm, sample_rate = await self._synthesize_pcm(text, language, speaking_rate)
-            except self.RATE_REJECTION_ERRORS as e:
-                if speaking_rate == 1.0:
+            except Exception as e:
+                if speaking_rate == 1.0 or not self._is_speaking_rate_rejection(e):
                     raise
                 LOGGER.warning(f'TTS rejected speaking rate ({e}); disabling rate control for {language}.')
                 self._pipeline.disable_speaking_rate(language)
                 speaking_rate = 1.0
                 pcm, sample_rate = await self._synthesize_pcm(text, language, speaking_rate)
 
+            if sample_rate != self._output_rate:
+                raise ValueError(
+                    f'TTS returned {sample_rate} Hz, but output requires {self._output_rate} Hz. '
+                    'Playback skipped; no resampling is performed.'
+                )
             pcm = trim_silence(pcm, sample_rate, tail_s=tail_pause_seconds(text, speaking_rate))
             if not pcm:
                 LOGGER.debug(f'TTS output for {language} was silent, skipping playback.')
-                return
+                return False
 
             self._pipeline.register_playout(language, pcm_duration_seconds(pcm, sample_rate))
             await self._language_to_output[language].play(io.BytesIO(pcm), segment_id=segment_id)
             LOGGER.debug(f'Audio playback initiated for language: {language}.')
+            return True
         except Exception as e:
-            LOGGER.error(f'Error during TTS or playback for language {language}: {e}', exc_info=True)
-
+            message = f'Error during TTS or playback for language {language}: {e}'
+            LOGGER.error(message, exc_info=True)
+            if self._translation_callbacks is not None and self._translation_callbacks.report_error is not None:
+                self._translation_callbacks.report_error(message)
+            return False

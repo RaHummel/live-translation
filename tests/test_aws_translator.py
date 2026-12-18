@@ -48,7 +48,9 @@ class TestAWSTranslator(unittest.IsolatedAsyncioTestCase):
             mumble_settings=MumbleSettings(ip_address='localhost', port=64738, language_channel_mapping={}),
         )
         self.segmentation_settings = SegmentationSettings(max_speaking_rate=1.4, max_backlog_s=5.0)
+        self._build_translator()
 
+    def _build_translator(self) -> None:
         with patch('boto3.client'), patch('providers.aws.TranscribeStreamingClient'):
             self.translator = AWSTranslator(
                 self.aws_settings,
@@ -63,6 +65,8 @@ class TestAWSTranslator(unittest.IsolatedAsyncioTestCase):
     # -- start_translation -------------------------------------------------------------------
 
     async def test_start_translation_logic(self):
+        self.input_settings.input_sample_rate = 24000
+        self._build_translator()
         mock_stream = self._mock_transcription_stream()
         shutdown_event = asyncio.Event()
         asyncio.get_running_loop().call_later(0.05, shutdown_event.set)
@@ -75,8 +79,18 @@ class TestAWSTranslator(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sound_output_stub.played_bytes.read(), ONE_SECOND_PCM)
 
         kwargs = self.translator._transcribe_client.start_stream_transcription.await_args.kwargs
+        self.assertEqual(kwargs['media_sample_rate_hz'], 24000)
         self.assertTrue(kwargs['enable_partial_results_stabilization'])
         self.assertEqual(kwargs['partial_results_stability'], 'high')
+
+    def test_unresolved_auto_is_rejected_before_cloud_clients(self):
+        self.input_settings.input_sample_rate = None
+        with (
+            patch('providers.aws.TranscribeStreamingClient') as client,
+            self.assertRaisesRegex(ValueError, 'must be resolved'),
+        ):
+            AWSTranslator(self.aws_settings, self.input_settings, self.output_settings)
+        client.assert_not_called()
 
     async def test_polly_engine_parameter(self):
         self.translator._aws_settings.target_languages['en-US'].engine = 'neural'
@@ -170,6 +184,34 @@ class TestAWSTranslator(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(language, 'en-US')
         self.assertAlmostEqual(duration, 1.0)
         self.assertTrue(sound_output.play_called)
+
+    def test_unresolved_output_is_rejected_before_cloud_clients(self):
+        self.output_settings.output_sample_rate = None
+        with patch('providers.aws.boto3.client') as client:
+            with self.assertRaisesRegex(ValueError, 'Automatic output sample rate'):
+                AWSTranslator(self.aws_settings, self.input_settings, self.output_settings)
+            client.assert_not_called()
+
+    async def test_raw_pcm_rate_is_based_on_explicit_request(self):
+        self.output_settings.output_sample_rate = 8000
+        self._build_translator()
+        pcm, rate = await self.translator._synthesize_pcm('Hello', 'en-US', 1.0)
+        self.assertTrue(pcm)
+        self.assertEqual(rate, 8000)
+        request = self.translator._polly.synthesize_speech.call_args.kwargs
+        self.assertEqual(request['SampleRate'], '8000')
+        self.assertEqual(request['OutputFormat'], 'pcm')
+
+    async def test_polly_sample_rate_error_is_visible_without_retry_even_with_backlog(self):
+        self.translator._pipeline.backlog_seconds = MagicMock(return_value=10.0)
+        self.translator._translation_callbacks = MagicMock()
+        self.translator._polly.synthesize_speech.side_effect = ClientError(
+            {'Error': {'Code': 'InvalidSampleRateException', 'Message': 'unsupported'}}, 'SynthesizeSpeech'
+        )
+        self.assertFalse(await self.translator._speak('Hello', 'en-US'))
+        self.translator._polly.synthesize_speech.assert_called_once()
+        self.translator._translation_callbacks.report_error.assert_called_once()
+        self.assertFalse(self.translator._pipeline.speaking_rate_disabled('en-US'))
 
     async def test_polly_trailing_pause_follows_punctuation_and_speaking_rate(self):
         sound_output = SoundOutputStub()

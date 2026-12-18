@@ -10,9 +10,36 @@ import sounddevice
 
 from config.model.config_models import OutputSettings
 from core.interfaces import AudioReadableStream, SoundOutput
-from utils.audio_devices import get_audio_device, list_audio_devices
+from utils.audio_devices import get_audio_device, list_audio_devices, wasapi_settings
 
 LOGGER = logging.getLogger(__name__)
+
+
+def speaker_channel_mapping(output_settings: OutputSettings, languages: Iterable[str]) -> dict[str, int]:
+    """Select and validate the active routing shared by startup probing and playback."""
+    target_languages = list(languages)
+    if not target_languages:
+        raise ValueError('Speaker output requires at least one target language.')
+    configured = output_settings.speaker_settings.language_channel_mapping
+    if len(target_languages) == 1 and target_languages[0] not in configured:
+        mapping = {target_languages[0]: 1}
+    else:
+        missing = [language for language in target_languages if language not in configured]
+        if missing:
+            raise ValueError('Missing speaker output channel mapping for: ' + ', '.join(sorted(missing)))
+        mapping = {language: configured[language] for language in target_languages}
+    validate_speaker_mapping(mapping)
+    return mapping
+
+
+def validate_speaker_mapping(mapping: Mapping[str, int]) -> None:
+    if not mapping:
+        raise ValueError('Speaker output requires at least one language channel mapping.')
+    channels = list(mapping.values())
+    if any(type(channel) is not int or channel < 1 for channel in channels):
+        raise ValueError('Speaker output channel numbers must be positive integers.')
+    if len(set(channels)) != len(channels):
+        raise ValueError('Each speaker target language must use a different output channel.')
 
 
 class SpeakerRouter:
@@ -22,6 +49,7 @@ class SpeakerRouter:
 
     def __init__(self, output_settings: OutputSettings, language_channel_mapping: Mapping[str, int]):
         self._output_settings = output_settings
+        self._sample_rate = output_settings.require_sample_rate()
         self._output_device = self._get_output_device(self._output_settings.speaker_settings.output_device_index)
         self._device_index = int(self._output_device['index'])
         self._language_channel_mapping = dict(language_channel_mapping)
@@ -125,12 +153,13 @@ class SpeakerRouter:
                 raise RuntimeError('Speaker router has already been stopped.')
             if self._audio_stream is None:
                 self._audio_stream = sounddevice.RawOutputStream(
-                    samplerate=self._output_settings.output_sample_rate,
+                    samplerate=self._sample_rate,
                     blocksize=self._output_settings.chunk_len,
                     device=self._device_index,
                     channels=self._stream_channels,
                     dtype='int16',
                     callback=self._audio_callback,
+                    extra_settings=wasapi_settings(self._output_device, self._sample_rate),
                 )
                 self._audio_stream.start()
                 LOGGER.debug('Speaker output stream initialized and started.')
@@ -196,13 +225,8 @@ class SpeakerRouter:
         return result
 
     def _validate_mapping(self) -> None:
-        if not self._language_channel_mapping:
-            raise ValueError('Speaker output requires at least one language channel mapping.')
+        validate_speaker_mapping(self._language_channel_mapping)
         channels = list(self._language_channel_mapping.values())
-        if any(not isinstance(channel, int) or isinstance(channel, bool) or channel < 1 for channel in channels):
-            raise ValueError('Speaker output channel numbers must be positive integers.')
-        if len(set(channels)) != len(channels):
-            raise ValueError('Each speaker target language must use a different output channel.')
         max_output_channels = int(self._output_device['max_output_channels'])
         if max(channels) > max_output_channels:
             raise ValueError(
@@ -211,8 +235,8 @@ class SpeakerRouter:
             )
 
     def _get_output_device(self, device_index: Optional[int]) -> Mapping:
-        """Gets the output device information by index (preferred) or name."""
-        return get_audio_device(device_index, 'output')
+        """Verify the pinned runtime device without selecting a new default."""
+        return get_audio_device(device_index, 'output', allow_fallback=False)
 
 
 class Speaker(SoundOutput):
@@ -237,25 +261,14 @@ class Speaker(SoundOutput):
         self._router.stop()
 
     @staticmethod
-    def list_output_devices() -> List[Mapping]:
-        """Lists all available output devices."""
-        return list_audio_devices('output')
+    def list_output_devices(all_apis: bool = True) -> List[Mapping]:
+        """Lists available output devices; ``all_apis=False`` keeps one entry per device on Windows."""
+        return list_audio_devices('output', all_apis=all_apis)
 
 
 def create_speaker_outputs(output_settings: OutputSettings, languages: Iterable[str]) -> dict[str, SoundOutput]:
     """Create one language adapter per target over a shared hardware stream."""
     target_languages = list(languages)
-    if not target_languages:
-        raise ValueError('Speaker output requires at least one target language.')
-
-    configured_mapping = output_settings.speaker_settings.language_channel_mapping
-    if len(target_languages) == 1 and target_languages[0] not in configured_mapping:
-        active_mapping = {target_languages[0]: 1}
-    else:
-        missing = [language for language in target_languages if language not in configured_mapping]
-        if missing:
-            raise ValueError('Missing speaker output channel mapping for: ' + ', '.join(sorted(missing)))
-        active_mapping = {language: configured_mapping[language] for language in target_languages}
-
+    active_mapping = speaker_channel_mapping(output_settings, target_languages)
     router = SpeakerRouter(output_settings, active_mapping)
     return {language: Speaker(output_settings, language=language, router=router) for language in target_languages}

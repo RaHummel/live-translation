@@ -13,14 +13,15 @@ from PySide6.QtWidgets import (
 )
 
 from config.model.config_models import SpeakerSettings
-from gui.device_combo import select_device_in_combo
+from gui.device_combo import populate_device_combo, select_device_in_combo
 from outputs.speaker import Speaker
 from utils.language_names import display_name, sorted_by_display_name
 
 
 class SpeakerWidget(QWidget):
-    def __init__(self, speaker_settings: SpeakerSettings, parent=None):
+    def __init__(self, speaker_settings: SpeakerSettings, parent=None, show_all_apis: bool = False):
         super().__init__(parent)
+        self._show_all_apis = show_all_apis
         self._speaker_settings = speaker_settings
         self._channel_mapping = dict(speaker_settings.language_channel_mapping)
         self._target_languages = set(self._channel_mapping)
@@ -36,7 +37,9 @@ class SpeakerWidget(QWidget):
         self._store_visible_mappings()
         self._channel_mapping = dict(speaker_settings.language_channel_mapping)
         self._target_languages = set(self._channel_mapping)
-        select_device_in_combo(self.output_device, speaker_settings.output_device_index, speaker_settings.output_device)
+        select_device_in_combo(
+            self.output_device, speaker_settings.output_device_index, speaker_settings.output_device, 'output'
+        )
         self._rebuild_mapping_table()
         self._speaker_settings = speaker_settings
 
@@ -57,6 +60,22 @@ class SpeakerWidget(QWidget):
             language_channel_mapping=self.get_channel_mapping(),
         )
 
+    def set_show_all_apis(self, show_all: bool) -> None:
+        """Show every host API entry (manual TTS rate) or one entry per physical device."""
+        if show_all == self._show_all_apis:
+            return
+        self._show_all_apis = show_all
+        self._store_visible_mappings()
+        self._populate_output_devices(self.output_device.currentData(), self.output_device.currentText())
+        self._rebuild_mapping_table()
+
+    def _populate_output_devices(self, device_index: int | None, device_name: str | None) -> None:
+        devices = Speaker.list_output_devices(all_apis=self._show_all_apis)
+        self._devices_by_index = {device['index']: device for device in devices}
+        populate_device_combo(
+            self.output_device, devices, 'output', device_index, device_name, show_api=self._show_all_apis
+        )
+
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
         speaker_group_box = QGroupBox('Speaker Output Settings')
@@ -67,17 +86,13 @@ class SpeakerWidget(QWidget):
             fieldGrowthPolicy=QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow,
         )
 
-        devices = Speaker.list_output_devices()
         self.output_device = QComboBox()
-        for device in devices:
-            self.output_device.addItem(device['name'], device['index'])
-            self._devices_by_index[device['index']] = device
+        self._populate_output_devices(self._speaker_settings.output_device_index, self._speaker_settings.output_device)
 
-        select_device_in_combo(
-            self.output_device, self._speaker_settings.output_device_index, self._speaker_settings.output_device
+        self.output_device.setToolTip(
+            'Select the speaker or output device for translated audio. Set the TTS output sample rate to Manual '
+            'in Advanced Settings to choose a specific audio API (e.g. MME, DirectSound, WASAPI) on Windows.'
         )
-
-        self.output_device.setToolTip('Select the speaker or output device for translated audio.')
         self.output_device.setStatusTip('Select the output device for audio playback.')
         self.output_device.currentIndexChanged.connect(self._rebuild_mapping_table)
         speaker_layout.addRow('Output Device:', self.output_device)

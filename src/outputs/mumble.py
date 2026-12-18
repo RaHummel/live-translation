@@ -1,7 +1,7 @@
 import logging
 
 from pymumble_py3 import Mumble
-from pymumble_py3.constants import PYMUMBLE_CONN_STATE_CONNECTED
+from pymumble_py3.constants import PYMUMBLE_CONN_STATE_CONNECTED, PYMUMBLE_SAMPLERATE
 
 from config.model.config_models import OutputSettings
 from constants import MUMBLE_TRANSLATOR_TOKEN, MUMBLE_TRANSLATOR_USERNAME_SUFFIX
@@ -22,6 +22,8 @@ class MumbleClient(LiveSoundOutput):
         """
 
         self._output_settings = output_settings
+        if output_settings.require_sample_rate() != PYMUMBLE_SAMPLERATE:
+            raise ValueError(f'Mumble output requires {PYMUMBLE_SAMPLERATE} Hz PCM.')
         self._channel_name = self._output_settings.mumble_settings.language_channel_mapping[language]
 
         self._username = language + '_' + MumbleClient.username_postfix

@@ -1,10 +1,12 @@
 import json
 import os
 import tempfile
+import threading
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -142,11 +144,86 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
 
         self.assertEqual(config.translator_settings.google_settings.endpointing_sensitivity, 'supershort')
 
+    def test_automatic_input_is_collected_without_resolving_or_persisting(self):
+        window = self._window({})
+        self.assertIsNone(window._advanced_settings.input_sample_rate)
+        config = window._collect_config_data()
+        self.assertIsNone(config.input_settings.input_sample_rate)
+        self.assertIsNone(config.output_settings.output_sample_rate)
+        window._config_manager.store_config(config)
+        saved = json.loads(window._config_manager._config_path.read_text())
+        self.assertIsNone(saved['input_settings']['input_sample_rate'])
+
+    def test_audio_startup_runs_off_gui_thread_and_finishes_preparation(self):
+        window = self._window({})
+        window._preparing_service = True
+        captured = []
+        main_thread = threading.get_ident()
+        config = window._collect_config_data()
+
+        def start_service(runtime, hub):
+            captured.append((threading.get_ident(), runtime, hub))
+
+        with patch.object(window._controller, 'start_service', side_effect=start_service):
+            window._start_audio_service(config, None)
+            self.assertTrue(window._starting_service)
+            deadline = time.monotonic() + 3
+            while window._starting_service and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(0.001)
+        self.assertFalse(window._starting_service)
+        self.assertFalse(window._preparing_service)
+        self.assertEqual(len(captured), 1)
+        self.assertNotEqual(captured[0][0], main_thread)
+        self.assertIs(captured[0][1], config)
+        self.assertIsNone(config.input_settings.input_sample_rate)
+
+    def test_stop_and_close_during_startup_cancel_once_and_close_afterwards(self):
+        window = self._window({})
+        window._starting_service = True
+        with (
+            patch.object(window._controller, 'cancel_startup') as cancel,
+            patch.object(window._controller, 'stop_service') as stop,
+        ):
+            window._handle_stop_button()
+            cancel.assert_called_once()
+            event = MagicMock()
+            window.closeEvent(event)
+            window.closeEvent(event)
+            self.assertEqual(cancel.call_count, 2)
+            self.assertEqual(event.ignore.call_count, 2)
+            stop.assert_not_called()
+            self.assertTrue(window._closing)
+            with patch.object(window, 'close') as close:
+                window._on_audio_setup_finished()
+            close.assert_called_once()
+        self.assertFalse(window._starting_service)
+
+    def test_early_start_accepts_auto_for_original_only_without_device_probe(self):
+        window = self._window(
+            {
+                'output_settings': {'output_method': OutputMethod.WEBRTC},
+                'translator_settings': {
+                    'translator': 'aws',
+                    'aws_settings': {'source_language': 'de-DE', 'target_languages': {}},
+                },
+            }
+        )
+        with (
+            patch.object(window._output_servers, 'start_translation') as prepare,
+            patch('gui.main_window.QMessageBox.warning') as warning,
+            patch('utils.audio_devices.sounddevice.check_input_settings') as probe,
+        ):
+            window._handle_start_button()
+        warning.assert_not_called()
+        probe.assert_not_called()
+        self.assertIsNone(prepare.call_args.args[0].input_settings.input_sample_rate)
+        self.assertTrue(window._preparing_service)
+
     def test_collect_uses_advanced_settings(self):
         window = self._window({})
         window._advanced_settings = AdvancedSettings(
             input_sample_rate=48000,
-            input_channels=2,
             output_sample_rate=8000,
             chunk_len=512,
             include_source_audio=False,
@@ -156,7 +233,7 @@ class TestMainWindowAdvancedSettings(unittest.TestCase):
         config = window._collect_config_data()
 
         self.assertEqual(config.input_settings.input_sample_rate, 48000)
-        self.assertEqual(config.input_settings.input_channels, 2)
+        self.assertEqual(config.input_settings.input_channels, 1)
         self.assertEqual(config.output_settings.output_sample_rate, 8000)
         self.assertEqual(config.output_settings.chunk_len, 512)
         self.assertFalse(config.output_settings.include_source_audio)

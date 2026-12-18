@@ -7,7 +7,7 @@ from typing import Callable
 import opuslib
 
 from config.model.config_models import OutputSettings
-from constants import MEDIAMTX_RTSP_PORT
+from constants import MEDIAMTX_RTSP_PORT, OPUS_INPUT_RATES
 from core.interfaces import AudioReadableStream, LiveSoundOutput
 from outputs.rtsp_publisher import OPUS_RTP_CLOCK_RATE, RtspOpusPublisher
 
@@ -45,7 +45,9 @@ class WebRTCOutput(LiveSoundOutput):
         on_playback: PlaybackCallback | None = None,
     ):
         self._language = language
-        self._sample_rate = output_settings.output_sample_rate
+        self._sample_rate = output_settings.require_sample_rate()
+        if self._sample_rate not in OPUS_INPUT_RATES:
+            raise ValueError('WebRTC output requires an Opus-compatible PCM sample rate.')
         self._frame_samples = self._sample_rate * FRAME_MS // 1000
         self._frame_bytes = self._frame_samples * 2  # 16 bit mono
         self._timestamp_step = OPUS_RTP_CLOCK_RATE * FRAME_MS // 1000
